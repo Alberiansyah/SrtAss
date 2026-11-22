@@ -5,6 +5,7 @@ require __DIR__ . '/functions.php';
 header('Content-Type: application/json');
 
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
+    validateCsrf();
     $fileIndex = isset($_POST['file_index']) ? (int)$_POST['file_index'] : -1;
     $indices = [];
     if (isset($_POST['indices'])) {

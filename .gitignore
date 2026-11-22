@@ -1,4 +1,5 @@
 *.log
+data/history_*.json
 *.zip
 node_modules/
 .slim/

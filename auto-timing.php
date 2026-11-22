@@ -9,6 +9,8 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     exit;
 }
 
+validateCsrf();
+
 $action = $_POST['action'] ?? '';
 $fileIndex = isset($_POST['file_index']) ? intval($_POST['file_index']) : -1;
 $targetCps = isset($_POST['target_cps']) ? floatval($_POST['target_cps']) : 15;

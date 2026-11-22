@@ -11,6 +11,7 @@ $dictionary = $_SESSION['dictionary'] ?? [];
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Video Subtitle Editor - SrtAss</title>
+    <script>window.CSRF_TOKEN=<?= json_encode(csrfToken()) ?>;</script>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <link rel="stylesheet" href="content/css/video-editor.css?v=<?= time() ?>">
@@ -45,7 +46,7 @@ $dictionary = $_SESSION['dictionary'] ?? [];
                     <div class="text-center">
                         <i class="fas fa-film fa-4x mb-3"></i>
                         <h4>Upload Video & Subtitle</h4>
-                        <p class="text-muted mb-0">Drag & drop atau klik untuk upload</p>
+                        <p class="text-muted mb-0">Drag & drop or click to upload</p>
                     </div>
                 </div>
                 <video id="videoPlayer" class="video-player"></video>
@@ -117,14 +118,14 @@ $dictionary = $_SESSION['dictionary'] ?? [];
             <div class="edit-panel">
                 <div class="panel-header d-flex justify-content-between align-items-center">
                     <h5><i class="fas fa-edit me-2"></i>Edit Subtitle</h5>
-                    <label class="delete-warn-toggle text-white" title="Aktif: tampilkan konfirmasi sebelum delete. Nonaktif: tombol delete langsung menghapus tanpa konfirmasi.">
+                    <label class="delete-warn-toggle text-white" title="When enabled: show a confirmation before delete. When disabled: the delete button deletes immediately without confirmation.">
                         <input type="checkbox" id="deleteWarnToggle"> Confirm delete
                     </label>
                 </div>
                 <div class="panel-body">
                     <div class="no-selection" id="noSelection">
                         <i class="fas fa-mouse-pointer fa-2x mb-2"></i>
-                        <p>Pilih subtitle dari list atau timeline</p>
+                        <p>Select a subtitle from the list or timeline</p>
                     </div>
                     
                     <div class="edit-form" id="editForm" style="display: none;">
@@ -191,7 +192,7 @@ $dictionary = $_SESSION['dictionary'] ?? [];
                 <div class="subtitle-list" id="subtitleList">
                     <div class="empty-list">
                         <i class="fas fa-closed-captioning fa-2x mb-2"></i>
-                        <p>Upload subtitle untuk melihat list</p>
+                        <p>Upload a subtitle to see the list</p>
                     </div>
                 </div>
             </div>
@@ -221,8 +222,9 @@ $dictionary = $_SESSION['dictionary'] ?? [];
 
     <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="content/js/csrf.js?v=<?= time() ?>"></script>
     <script>
-        const fullDictionary = <?= json_encode($dictionary) ?>;
+        const fullDictionary = <?= json_encode($dictionary, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
         let _confirmCallback = null;
         function showConfirm(title, message, callback) {
             document.getElementById('confirmTitle').textContent = title;

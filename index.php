@@ -1,3 +1,9 @@
+<?php
+session_start();
+require_once __DIR__ . '/functions.php'; // untuk csrfToken() (CSRF)
+$errorMessage = $_SESSION['error'] ?? null;
+unset($_SESSION['error']);
+?>
 <!DOCTYPE html>
 <html lang="en">
 
@@ -7,9 +13,9 @@
     <title>SrtAss - Subtitle Editor</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-    <link rel="stylesheet" href="content/css/editor.css">
-    <link rel="stylesheet" href="content/css/theme.css">
-    <link rel="stylesheet" href="content/css/modern.css">
+    <link rel="stylesheet" href="content/css/editor.css?v=<?= time() ?>">
+    <link rel="stylesheet" href="content/css/theme.css?v=<?= time() ?>">
+    <link rel="stylesheet" href="content/css/modern.css?v=<?= time() ?>">
     <style>
         :root {
             --primary: #6366f1;
@@ -313,6 +319,7 @@
             .features { grid-template-columns: repeat(2, 1fr); }
         }
     </style>
+    <script>window.CSRF_TOKEN=<?= json_encode(csrfToken()) ?>;</script>
 </head>
 
 <body>
@@ -329,6 +336,11 @@
     </nav>
 
     <div class="main-content">
+        <?php if ($errorMessage): ?>
+        <div class="alert alert-danger text-center w-100" style="max-width: 600px; margin-bottom: 1.5rem;">
+            <?= htmlspecialchars($errorMessage, ENT_QUOTES, 'UTF-8') ?>
+        </div>
+        <?php endif; ?>
         <div class="hero">
             <h1>Subtitle Editor</h1>
             <p>Upload SRT or ASS subtitle files, edit them interactively, convert between formats, and manage your dictionary.</p>
@@ -379,6 +391,7 @@
 
     <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="content/js/csrf.js?v=<?= time() ?>"></script>
     <script>
         $(document).ready(function() {
             const themeToggle = $('#themeToggle');

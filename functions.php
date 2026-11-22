@@ -1,5 +1,5 @@
 <?php
-require_once 'vendor/autoload.php'; // Tambahkan di awal file
+require_once __DIR__ . '/vendor/autoload.php'; // Tambahkan di awal file
 require_once __DIR__ . '/includes/naturalizer.php'; // Naturalizer penggantian kontekstual
 
 define('ENABLE_WORD_HIGHLIGHT', true); // Kontrol highlight
@@ -7,6 +7,42 @@ define('ENABLE_NON_INDONESIAN_WORD_LOGGING', true); // Kontrol logging
 
 if (!defined('ENABLE_PRONOUN_NATURALIZATION')) {
     define('ENABLE_PRONOUN_NATURALIZATION', true); // Kontrol naturalisasi klitik pronomina
+}
+
+// ===== CSRF (Cross-Site Request Forgery) protection =====
+// Token disimpan per-session; dibuat sekali dan dipakai ulang selama session hidup.
+function csrfToken()
+{
+    if (session_status() === PHP_SESSION_NONE) {
+        session_start();
+    }
+    if (empty($_SESSION['csrf_token']) || !is_string($_SESSION['csrf_token'])) {
+        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+    }
+    return $_SESSION['csrf_token'];
+}
+
+// Validasi token dari header X-CSRF-Token ATAU $_POST['csrf_token'].
+// Dipanggil di awal setiap handler mutasi; gagal -> 403 JSON + exit.
+function validateCsrf()
+{
+    if (session_status() === PHP_SESSION_NONE) {
+        session_start();
+    }
+    $provided = null;
+    if (isset($_SERVER['HTTP_X_CSRF_TOKEN']) && is_string($_SERVER['HTTP_X_CSRF_TOKEN'])) {
+        $provided = $_SERVER['HTTP_X_CSRF_TOKEN'];
+    } elseif (isset($_POST['csrf_token']) && is_string($_POST['csrf_token'])) {
+        $provided = $_POST['csrf_token'];
+    }
+    $expected = (isset($_SESSION['csrf_token']) && is_string($_SESSION['csrf_token']))
+        ? $_SESSION['csrf_token'] : '';
+    if ($provided === null || $expected === '' || !hash_equals($expected, $provided)) {
+        http_response_code(403);
+        header('Content-Type: application/json');
+        echo json_encode(['error' => 'CSRF token invalid']);
+        exit;
+    }
 }
 
 // Validasi payload restore: array subtitle dengan key start/end/text bertipe string
@@ -29,6 +65,59 @@ function validateSubtitlesArray($data)
     return true;
 }
 
+// Path file version-history PER-SESSION: data/history_<session_id>.json
+// (dulu global: data/version-history.json — dipakai sebagai arsip/migrasi saja).
+function getHistoryFile()
+{
+    if (session_status() === PHP_SESSION_NONE) {
+        session_start();
+    }
+
+    $dir = __DIR__ . '/data';
+    if (!is_dir($dir)) {
+        mkdir($dir, 0777, true);
+    }
+
+    $file = $dir . '/history_' . session_id() . '.json';
+
+    // Migrasi ringan (copy-on-first-use): jika file session belum ada dan file
+    // global lama ada, salin isi global lama sebagai isi awal file session
+    // supaya history user tidak hilang. File global TIDAK dihapus (arsip lama).
+    if (!file_exists($file)) {
+        $legacyFile = __DIR__ . '/data/version-history.json';
+        if (file_exists($legacyFile)) {
+            $legacyData = null;
+            $rh = fopen($legacyFile, 'r');
+            if ($rh) {
+                flock($rh, LOCK_SH);
+                $raw = stream_get_contents($rh);
+                flock($rh, LOCK_UN);
+                fclose($rh);
+                $decoded = json_decode($raw, true);
+                if (is_array($decoded)) {
+                    $legacyData = $decoded;
+                }
+            }
+            if ($legacyData !== null) {
+                // Mode 'c' + cek ukuran di dalam flock: aman TOCTOU, tidak
+                // menimpa file yang dibuat request lain di antara cek dan tulis.
+                $wh = fopen($file, 'c');
+                if ($wh) {
+                    flock($wh, LOCK_EX);
+                    if (fstat($wh)['size'] === 0) {
+                        fwrite($wh, json_encode($legacyData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+                        fflush($wh);
+                    }
+                    flock($wh, LOCK_UN);
+                    fclose($wh);
+                }
+            }
+        }
+    }
+
+    return $file;
+}
+
 function handleSingleRequest()
 {
     if (isset($_FILES['subtitle_file']) && $_FILES['subtitle_file']['error'] == UPLOAD_ERR_OK) {
@@ -38,7 +127,7 @@ function handleSingleRequest()
         $_SESSION['uploaded_file_name'] = $fileName;
 
         $fileContent = file_get_contents($_FILES['subtitle_file']['tmp_name']);
-        $extension = pathinfo($fileName, PATHINFO_EXTENSION);
+        $extension = strtolower(pathinfo($fileName, PATHINFO_EXTENSION));
 
         if ($extension == 'srt') {
             $_SESSION['subtitles'] = parseSrt($fileContent);
@@ -49,6 +138,11 @@ function handleSingleRequest()
             $_SESSION['styles'] = $parsedAss['styles'];
             $_SESSION['scriptInfo'] = $parsedAss['scriptInfo']; // Simpan Script Info
             $_SESSION['projectGarbage'] = $parsedAss['projectGarbage']; // Simpan Project Garbage
+        } else {
+            // Ekstensi tidak dikenal: jangan set session "berhasil" kosong
+            $_SESSION['error'] = 'Unsupported file format. Use a .srt or .ass file.';
+            header('Location: index.php');
+            exit;
         }
     }
 
@@ -58,6 +152,7 @@ function handleSingleRequest()
     }
 
     if (isset($_POST['add_to_dictionary'])) {
+        validateCsrf();
         $key = trim($_POST['key']);
         $value = trim($_POST['value']);
         if (!empty($key) && !empty($value)) {
@@ -67,6 +162,7 @@ function handleSingleRequest()
     }
 
     if (isset($_POST['remove_from_dictionary'])) {
+        validateCsrf();
         $key_to_remove = $_POST['remove_from_dictionary'];
         if (is_string($key_to_remove) && array_key_exists($key_to_remove, $_SESSION['dictionary'])) {
             $value_to_restore = $_SESSION['dictionary'][$key_to_remove];
@@ -79,9 +175,16 @@ function handleSingleRequest()
     }
 
     if (isset($_POST['download'])) {
+        validateCsrf();
         $format = $_POST['format'] ?? '';
         if (!in_array($format, ['srt', 'ass', 'vtt', 'sbv', 'txt'], true)) {
             die('Invalid format');
+        }
+        if (!isset($_SESSION['subtitles']) || !is_array($_SESSION['subtitles'])) {
+            // Tidak ada subtitle di session: jangan lanjut convertToSrt (fatal undefined index)
+            $_SESSION['error'] = 'No subtitle file uploaded. Please upload a .srt or .ass file first.';
+            header('Location: index.php');
+            exit;
         }
         $subtitles = $_SESSION['subtitles'];
         $originalFileName = pathinfo($_SESSION['uploaded_file_name'], PATHINFO_FILENAME);
@@ -128,6 +231,7 @@ function handleSingleRequest()
     }
 
     if (isset($_POST['clear_session'])) {
+        validateCsrf();
         $_SESSION = [];
         session_unset();
         session_regenerate_id(true);
@@ -138,6 +242,7 @@ function handleSingleRequest()
     }
 
     if (isset($_POST['restore_subtitles'])) {
+        validateCsrf();
         $data = json_decode($_POST['restore_subtitles'], true);
         if (json_last_error() === JSON_ERROR_NONE && validateSubtitlesArray($data)) {
             $_SESSION['subtitles'] = $data;
@@ -149,6 +254,7 @@ function handleSingleRequest()
     }
 
     if (isset($_POST['shift_timing'])) {
+        validateCsrf();
         if (!isset($_SESSION['subtitles']) || !is_array($_SESSION['subtitles'])) {
             echo json_encode(['success' => false]);
             exit;
@@ -163,6 +269,7 @@ function handleSingleRequest()
     }
 
     if (isset($_POST['scale_timing'])) {
+        validateCsrf();
         if (!isset($_SESSION['subtitles']) || !is_array($_SESSION['subtitles'])) {
             echo json_encode(['success' => false]);
             exit;
@@ -259,6 +366,7 @@ function handleBatchRequest()
 
     // Proses download batch (mengemas file-file hasil konversi ke ZIP)
     if (isset($_POST['batch_download'])) {
+        validateCsrf();
         $selectedFormat = $_POST['format'] ?? '';
         if (!in_array($selectedFormat, ['srt', 'ass', 'vtt', 'sbv', 'txt'], true)) {
             http_response_code(400);
@@ -327,32 +435,44 @@ function handleBatchRequest()
         $_SESSION['dictionary'] = loadDictionaryFromJson();
     }
 
-    // Pastikan version history (file-based)
-    $historyFile = __DIR__ . '/data/version-history.json';
-    if (!file_exists($historyFile)) {
-        $initData = ['next_id' => 1, 'entries' => []];
-        if (isset($_SESSION['subtitles'])) {
-            $initData['entries'][] = [
-                'id' => 1,
-                'timestamp' => date('Y-m-d H:i:s'),
-                'label' => 'Initial state',
-                'type' => 'auto',
-                'subtitles' => $_SESSION['subtitles'],
-                'file_index' => -1
-            ];
-            $initData['next_id'] = 2;
-        }
-        $fh = fopen($historyFile, 'c+');
-        if ($fh) {
-            flock($fh, LOCK_EX);
+    // Pastikan version history (file-based) — scoped PER-SESSION
+    $historyFile = getHistoryFile();
+    $historyDir = dirname($historyFile);
+    if (!is_dir($historyDir)) {
+        mkdir($historyDir, 0777, true);
+    }
+
+    // Init aman TOCTOU: fopen mode 'c' membuat file jika belum ada tanpa
+    // memotong isi; keputusan init diambil DI DALAM flock (cek ukuran file),
+    // sehingga dua request bersamaan tidak saling menimpa/korup.
+    $fh = fopen($historyFile, 'c');
+    if ($fh) {
+        flock($fh, LOCK_EX);
+        if (fstat($fh)['size'] === 0) {
+            $initData = ['next_id' => 1, 'entries' => []];
+            if (isset($_SESSION['subtitles'])) {
+                $initData['entries'][] = [
+                    'id' => 1,
+                    'timestamp' => date('Y-m-d H:i:s'),
+                    'label' => 'Initial state',
+                    'type' => 'auto',
+                    'subtitles' => $_SESSION['subtitles'],
+                    'file_index' => -1
+                ];
+                $initData['next_id'] = 2;
+            }
+            ftruncate($fh, 0);
+            rewind($fh);
             fwrite($fh, json_encode($initData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
-            flock($fh, LOCK_UN);
-            fclose($fh);
+            fflush($fh);
         }
+        flock($fh, LOCK_UN);
+        fclose($fh);
     }
 
     // Proses penambahan/menghapus data kamus
     if (isset($_POST['add_to_dictionary'])) {
+        validateCsrf();
         $key = trim($_POST['key']);
         $value = trim($_POST['value']);
         if (!empty($key) && !empty($value)) {
@@ -362,6 +482,7 @@ function handleBatchRequest()
     }
 
     if (isset($_POST['remove_from_dictionary'])) {
+        validateCsrf();
         $key_to_remove = $_POST['remove_from_dictionary'];
         if (is_string($key_to_remove) && array_key_exists($key_to_remove, $_SESSION['dictionary'])) {
             $value_to_restore = $_SESSION['dictionary'][$key_to_remove];
@@ -378,6 +499,7 @@ function handleBatchRequest()
     }
 
     if (isset($_POST['clear_session'])) {
+        validateCsrf();
         $_SESSION = [];
         session_unset();
         session_regenerate_id(true);
@@ -388,6 +510,7 @@ function handleBatchRequest()
     }
 
     if (isset($_POST['restore_subtitles_batch'])) {
+        validateCsrf();
         $data = json_decode($_POST['restore_subtitles_batch'], true);
         $fileIndex = intval($_POST['file_index'] ?? -1);
         if (json_last_error() === JSON_ERROR_NONE && validateSubtitlesArray($data) && isset($_SESSION['batch_files'][$fileIndex])) {
@@ -400,6 +523,7 @@ function handleBatchRequest()
     }
 
     if (isset($_POST['shift_timing'])) {
+        validateCsrf();
         $fileIndex = intval($_POST['file_index'] ?? -1);
         $offsetMs = intval($_POST['shift_timing']);
         if (isset($_SESSION['batch_files'][$fileIndex]['subtitles']) && is_array($_SESSION['batch_files'][$fileIndex]['subtitles'])) {
@@ -415,6 +539,7 @@ function handleBatchRequest()
     }
 
     if (isset($_POST['scale_timing'])) {
+        validateCsrf();
         $fileIndex = intval($_POST['file_index'] ?? -1);
         $ratio = floatval($_POST['scale_timing']);
         if ($ratio <= 0 || !isset($_SESSION['batch_files'][$fileIndex]['subtitles']) || !is_array($_SESSION['batch_files'][$fileIndex]['subtitles'])) {
@@ -444,9 +569,25 @@ function saveDictionaryToJson($dictionary, $filename = 'dictionary.json')
     // Urutkan berdasarkan key secara ascending
     ksort($sortedDictionary, SORT_STRING | SORT_FLAG_CASE);
 
-    // Simpan ke JSON
+    // Simpan ke JSON secara atomic: tulis ke file .tmp dengan LOCK_EX,
+    // lalu rename ke target (rename atomic di disk lokal). Dua request
+    // bersamaan tidak akan pernah menimpa/korup file setengah jadi.
     $jsonData = json_encode($sortedDictionary, JSON_PRETTY_PRINT);
-    file_put_contents($folder . $filename, $jsonData);
+    if ($jsonData === false) {
+        return;
+    }
+
+    $path = $folder . $filename;
+    $tmpPath = $path . '.tmp';
+    if (file_put_contents($tmpPath, $jsonData, LOCK_EX) === false) {
+        return;
+    }
+    if (!rename($tmpPath, $path)) {
+        // Fallback (mis. Windows menolak menimpa target yang ada):
+        // hapus target lalu coba rename sekali lagi.
+        @unlink($path);
+        @rename($tmpPath, $path);
+    }
 }
 
 function loadDictionaryFromJson($filename = 'dictionary.json')
@@ -461,6 +602,18 @@ function loadDictionaryFromJson($filename = 'dictionary.json')
     return [];
 }
 
+// Normalisasi timestamp ke format SRT standar (00:00:00,000):
+// - jam dipad ke 2 digit, pemisah desimal '.' -> ','
+// - pecahan dipad/dipotong ke tepat 3 digit ('15' -> '150', '1523' -> '152')
+function normalizeSrtTimestamp($ts)
+{
+    if (preg_match('/^(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})$/', trim((string)$ts), $m)) {
+        $frac = str_pad(substr($m[4], 0, 3), 3, '0', STR_PAD_RIGHT);
+        return sprintf('%02d:%02d:%02d,%s', $m[1], $m[2], $m[3], $frac);
+    }
+    return $ts; // sudah valid atau tidak dikenali: kembalikan apa adanya
+}
+
 function parseSrt($content)
 {
     $lines = explode("\n", $content);
@@ -469,9 +622,9 @@ function parseSrt($content)
 
     while ($index < count($lines)) {
         $index++; // Skip number line
-        if (isset($lines[$index]) && preg_match('/(\d{2}:\d{2}:\d{2},\d{3}) --> (\d{2}:\d{2}:\d{2},\d{3})/', $lines[$index], $matches)) {
-            $start = $matches[1];
-            $end = $matches[2];
+        if (isset($lines[$index]) && preg_match('/(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}) --> (\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})/', $lines[$index], $matches)) {
+            $start = normalizeSrtTimestamp($matches[1]);
+            $end = normalizeSrtTimestamp($matches[2]);
             $index++;
             $text = '';
             while (isset($lines[$index]) && trim($lines[$index]) !== '') {
@@ -633,15 +786,16 @@ function convertTimeToSrt($time)
     if (strpos($time, '.') !== false) {
         $timeParts = explode('.', $time);
         $timeInSec = $timeParts[0]; // Ambil bagian jam:menit:detik
-        $hundredths = isset($timeParts[1]) ? (int)$timeParts[1] : 0; // Ambil hundredths, default 0
-        $milliseconds = $hundredths * 10; // Konversi hundredths ke milidetik (15 hundredths = 150 milidetik)
+        // Ambil pecahan, normalisasi ke tepat 3 digit ms ('15' -> '150', '1523' -> '152', '5' -> '500')
+        $frac = isset($timeParts[1]) ? (string)$timeParts[1] : '0';
+        $ms = str_pad(substr($frac, 0, 3), 3, '0', STR_PAD_RIGHT);
 
         // Tambahkan digit 0 di depan jam jika hanya ada satu digit
         if (strlen($timeInSec) < 8) { // Format jam:menit:detik harus memiliki 8 karakter (misal: 00:00:00)
             $timeInSec = '0' . $timeInSec;
         }
 
-        return $timeInSec . ',' . str_pad($milliseconds, 3, '0', STR_PAD_LEFT); // Kembalikan dalam format SRT
+        return $timeInSec . ',' . $ms; // Kembalikan dalam format SRT
     }
 
     // Jika waktu sudah dalam format SRT (00:00:01,000), kembalikan langsung
@@ -833,7 +987,7 @@ function highlightIndonesiaWords($text, $lineNumber = null, $logFile = null, $cu
                 $stemmed = $stemmer->stem($lowerToken);
 
                 if (!isset($indonesianWords[$stemmed]) && !isset($indonesianWords[$lowerToken])) {
-                    $result .= '<span class="non-indonesian-word" title="Kata tidak dikenali">' .
+                    $result .= '<span class="non-indonesian-word" title="Unrecognized word">' .
                         htmlspecialchars($token) . '</span>';
 
                     // Simpan kata tidak dikenal dengan key yang unik

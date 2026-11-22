@@ -52,6 +52,7 @@
                                     <strong type="original"><?= htmlspecialchars($key) ?></strong>→<strong type="convert"><?= htmlspecialchars($value) ?></strong>
                                 </span>
                                 <form method="post" style="display:inline;">
+                                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrfToken()) ?>">
                                     <input type="hidden" name="remove_from_dictionary" value="<?= htmlspecialchars($key) ?>">
                                     <button type="submit" class="btn btn-danger btn-sm">
                                         <i class="fas fa-trash-alt"></i>

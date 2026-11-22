@@ -1,10 +1,20 @@
 <?php
-session_start();
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
 require_once __DIR__ . '/functions.php';
 
 header('Content-Type: application/json');
 
-$historyFile = __DIR__ . '/data/version-history.json';
+// Semua action yang mengubah state (snapshot/restore/delete/clear) hanya lewat POST;
+// action GET (list/diff) bersifat read-only dan tidak divalidasi.
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    validateCsrf();
+}
+
+// File history scoped PER-SESSION (helper di functions.php);
+// migrasi copy-on-first-use dari data/version-history.json global lama.
+$historyFile = getHistoryFile();
 $maxEntries = 100;
 
 if (!function_exists('loadHistory')) {

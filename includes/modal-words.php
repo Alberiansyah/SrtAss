@@ -1,7 +1,7 @@
 <div class="modal-overlay" id="nonIndonesianWordsModal">
     <div class="modal-content" style="max-width: 800px;">
         <div class="modal-header">
-            <h3>Kata Tidak Dikenali</h3>
+            <h3>Unrecognized Words</h3>
             <button class="close-btn" onclick="closeModal('nonIndonesianWordsModal'); $('.modal-backdrop').remove(); document.body.classList.remove('modal-open');">&times;</button>
         </div>
         <div class="modal-body p-0">
@@ -50,8 +50,8 @@
                                 <table class="table table-bordered table-striped">
                                     <thead class="custom-table-header">
                                         <tr>
-                                            <th>Baris</th>
-                                            <th>Kata</th>
+                                            <th>Line</th>
+                                            <th>Word</th>
                                         </tr>
                                     </thead>
                                     <tbody id="nonIndonesianWordsList-<?= $index ?>">
@@ -69,8 +69,8 @@
                             <table class="table table-bordered table-striped">
                                 <thead class="custom-table-header">
                                     <tr>
-                                        <th>Baris</th>
-                                        <th>Kata</th>
+                                        <th>Line</th>
+                                        <th>Word</th>
                                     </tr>
                                 </thead>
                                 <tbody id="nonIndonesianWordsList-single">
@@ -82,9 +82,9 @@
             </div>
         </div>
         <div class="modal-footer">
-            <button type="button" class="btn btn-secondary" onclick="closeModal('nonIndonesianWordsModal'); $('.modal-backdrop').remove(); document.body.classList.remove('modal-open');">Tutup</button>
+            <button type="button" class="btn btn-secondary" onclick="closeModal('nonIndonesianWordsModal'); $('.modal-backdrop').remove(); document.body.classList.remove('modal-open');">Close</button>
             <button type="button" class="btn btn-primary" id="exportNonIndonesianWords">
-                <i class="fas fa-download me-2"></i>Export ke TXT
+                <i class="fas fa-download me-2"></i>Export to TXT
             </button>
         </div>
     </div>

@@ -4,6 +4,8 @@ require __DIR__ . '/functions.php';
 
 header('Content-Type: application/json');
 
+validateCsrf();
+
 $fromIndex = isset($_POST['from_index']) ? intval($_POST['from_index']) : -1;
 $toIndex = isset($_POST['to_index']) ? intval($_POST['to_index']) : -1;
 $fileIndex = isset($_POST['file_index']) ? intval($_POST['file_index']) : -1;

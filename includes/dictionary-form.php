@@ -4,6 +4,7 @@
             <div class="card shadow-sm border-light mt-2 mb-3">
                 <div class="card-body">
                     <form method="post">
+                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrfToken()) ?>">
                         <div class="row mb-3">
                             <div class="col-md-6">
                                 <label for="key" class="form-label">Word to Replace</label>
@@ -20,6 +21,7 @@
                             </button>
                     </form>
                     <form method="post">
+                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrfToken()) ?>">
                         <button type="submit" name="clear_session" class="btn btn-danger w-48">
                             <i class="fas fa-trash-alt mx-1"></i> Clear Session
                         </button>

@@ -8,7 +8,7 @@ $filename = '';
 if ($isBatchMode && isset($_SESSION['batch_files'])) {
     // Mode batch - buat ZIP berisi file terpisah
     $zip = new ZipArchive();
-    $zipFilename = 'kata_tidak_dikenali_batch_' . date('Y-m-d') . '.zip';
+    $zipFilename = 'unrecognized_words_batch_' . date('Y-m-d') . '.zip';
     $tempDir = sys_get_temp_dir() . '/subtitle_export/';
 
     // Buat direktori temporary
@@ -22,7 +22,7 @@ if ($isBatchMode && isset($_SESSION['batch_files'])) {
     if ($zip->open($tempDir . $zipFilename, ZipArchive::CREATE) === TRUE) {
         foreach ($_SESSION['batch_files'] as $fileIndex => $file) {
             $fileKey = 'file_' . $fileIndex;
-            $fileContent = "Daftar Kata Tidak Dikenali\n";
+            $fileContent = "List of Unrecognized Words\n";
             $fileContent .= $file['file_name'] . "\n";
             $fileContent .= "====================================\n\n";
 
@@ -42,7 +42,7 @@ if ($isBatchMode && isset($_SESSION['batch_files'])) {
                     $fileContent .= "[No {$wordData['line']}] {$wordData['word']}\n";
                 }
             } else {
-                $fileContent .= "Tidak ada kata yang tidak dikenali\n";
+                $fileContent .= "No unrecognized words\n";
             }
 
             // Simpan ke file temporary
@@ -69,12 +69,12 @@ if ($isBatchMode && isset($_SESSION['batch_files'])) {
 
         exit;
     } else {
-        die('Gagal membuat file ZIP');
+        die('Failed to create ZIP file');
     }
 } else {
     // Mode single file
     $fileKey = isset($_SESSION['batch_files']) ? 'file_0' : 'single';
-    $content = "Daftar Kata Tidak Dikenali\n";
+    $content = "List of Unrecognized Words\n";
     $content .= "====================================\n\n";
 
     if (
@@ -93,7 +93,7 @@ if ($isBatchMode && isset($_SESSION['batch_files'])) {
             $content .= "[No {$wordData['line']}] {$wordData['word']}\n";
         }
     } else {
-        $content .= "Tidak ada kata yang tidak dikenali\n";
+        $content .= "No unrecognized words\n";
     }
 
     $currentFileName = $_SESSION['file_name'] ?? 'unknown';

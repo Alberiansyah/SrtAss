@@ -184,7 +184,7 @@ $(document).ready(function() {
             subtitleList.innerHTML = `
                 <div class="empty-list">
                     <i class="fas fa-closed-captioning fa-2x mb-2"></i>
-                    <p>Upload subtitle untuk melihat list</p>
+                    <p>Upload a subtitle to see the list</p>
                 </div>`;
             document.getElementById('subtitleCount').textContent = '0';
             return;
@@ -202,12 +202,16 @@ $(document).ready(function() {
             const index = parseInt($(this).data('index'));
             selectSubtitle(index);
             if (!fpsEstimate || fpsEstimate <= 0) {
-                // Belum terkalibrasi: kalibrasi via seek (tanpa play), lalu seek presisi frame
-                calibrateFpsViaSeek(parsedSubtitles[index].startTime, 'start');
+                // Belum terkalibrasi: kalibrasi via seek (tanpa play); play DIJADWALKAN
+                // lewat callback `then` agar playback tidak mulai di tengah probe seek
+                // dan merusak sampel kalibrasi. Dipanggil hanya jika token masih valid.
+                calibrateFpsViaSeek(parsedSubtitles[index].startTime, 'start', function() {
+                    video.play();
+                });
             } else {
                 video.currentTime = aegQuantize(parsedSubtitles[index].startTime, 'start');
+                video.play();
             }
-            video.play();
         });
     }
 
@@ -317,6 +321,9 @@ $(document).ready(function() {
         fpsRates = [];
         lastFrameTime = null;
         frameTrackingStarted = false;
+        calibratingFps = false;          // video baru: flag kalibrasi tidak boleh terbawa dari video lama
+        calibrationGeneration++;         // batalkan probe lama agar tidak menimpa hasil kalibrasi baru
+        pendingCalibratedSeek = null;    // target video lama tidak relevan lagi
     }
     function frameInfoAt(t) {
         if (!fpsEstimate || fpsEstimate <= 0) return null;
@@ -355,6 +362,8 @@ $(document).ready(function() {
     //  - epochPts = PTS frame pertama stream = mediaTime hasil seek ke ~0
     //    (TERBUKTI: 0.000001 -> 0.064516). K = round(epochPts * fps).
     let calibratingFps = false;
+    let calibrationGeneration = 0;    // token generasi: callback probe basi tidak boleh menulis hasil
+    let pendingCalibratedSeek = null; // target seek user terbaru saat kalibrasi masih berjalan
     function computePtsOffset() {
         if (epochPts === null || !fpsEstimate || fpsEstimate <= 0) return 0;
         return Math.max(0, Math.round(epochPts * fpsEstimate));
@@ -383,13 +392,21 @@ $(document).ready(function() {
         updateTimeline();
     }
     function calibrateFpsViaSeek(targetTime, mode, then) {
-        if (calibratingFps || !video.requestVideoFrameCallback ||
+        if (calibratingFps) {
+            // Kalibrasi masih berjalan: simpan target terbaru user; finish() yang
+            // akan menerapkannya (jangan seek raw sekarang, agar tidak ditembus
+            // lalu ditimpa target lama oleh finish kalibrasi yang berjalan)
+            pendingCalibratedSeek = { time: targetTime, mode: mode, then: then };
+            return;
+        }
+        if (!video.requestVideoFrameCallback ||
             !isFinite(videoDuration) || videoDuration <= 0 || video.readyState < 1) {
             applyCalibratedSeek(targetTime, mode);
             if (then) then();
             return;
         }
         calibratingFps = true;
+        const myGen = ++calibrationGeneration; // token: callback basi tidak boleh menulis hasil
         const d = videoDuration;
         // Probe 0 = epoch: seek ke ~0 membaca PTS frame pertama stream (epochPts),
         // dasar perhitungan K. Probe 1-3 mengukur grid fps di posisi jauh dari awal.
@@ -399,6 +416,7 @@ $(document).ready(function() {
         const ts = [], ms = [];
         let idx = 0;
         const finish = function() {
+            if (myGen !== calibrationGeneration) return; // probe basi: video baru/kalibrasi baru
             // Probe 0 (epoch) dipakai utk epochPts, sisanya utk deteksi fps
             if (ms.length) epochPts = ms[0];
             const tsFps = ts.slice(1), msFps = ms.slice(1);
@@ -410,17 +428,23 @@ $(document).ready(function() {
                 fpsRates = [];
                 lastFrameTime = null;
             }
-            applyCalibratedSeek(targetTime, mode);
-            if (then) then();
+            // Terapkan target user terbaru (bisa berubah saat kalibrasi berjalan)
+            const tgt = pendingCalibratedSeek || { time: targetTime, mode: mode, then: then };
+            pendingCalibratedSeek = null;
+            applyCalibratedSeek(tgt.time, tgt.mode);
+            if (tgt.then) tgt.then();
             updateTimeDisplay();
         };
         const nextProbe = function() {
+            if (myGen !== calibrationGeneration) return;
             if (idx >= probes.length) { finish(); return; }
             const t = probes[idx++];
             let done = false;
-            const to = setTimeout(function() { if (!done) { done = true; nextProbe(); } }, 1500);
+            const to = setTimeout(function() {
+                if (!done && myGen === calibrationGeneration) { done = true; nextProbe(); }
+            }, 1500);
             video.requestVideoFrameCallback(function(now, md) {
-                if (done) return;
+                if (done || myGen !== calibrationGeneration) return;
                 done = true;
                 clearTimeout(to);
                 ts.push(t); ms.push(md.mediaTime);
@@ -433,7 +457,7 @@ $(document).ready(function() {
         const bootTo = setTimeout(function() { bootDone(); }, 800);
         let booted = false;
         const bootDone = function() {
-            if (booted) return;
+            if (booted || myGen !== calibrationGeneration) return;
             booted = true;
             clearTimeout(bootTo);
             nextProbe();
@@ -458,7 +482,7 @@ $(document).ready(function() {
         }
         const fi = frameInfoAt(video.currentTime);
         if (!fi) {
-            el.textContent = 'Frame: play video sebentar untuk kalibrasi fps...';
+            el.textContent = 'Frame: play the video briefly to calibrate fps...';
             return;
         }
         let offsets = '';
@@ -521,7 +545,7 @@ $(document).ready(function() {
     document.getElementById('showHighlights').addEventListener('change', function() {
         showHighlights = this.checked;
         renderSubtitleList();
-        if (currentSubtitleIndex >= 0) {
+        if (currentSubtitleIndex >= 0 && currentSubtitleIndex < parsedSubtitles.length && parsedSubtitles[currentSubtitleIndex]) {
             subtitleOverlay.innerHTML = `<div class="subtitle-text">${getDisplayText(parsedSubtitles[currentSubtitleIndex].text)}</div>`;
         }
         if (showHighlights) {
@@ -720,7 +744,7 @@ $(document).ready(function() {
         deleteWarnToggle.checked = localStorage.getItem('deleteWarnConfirm') !== '0';
         deleteWarnToggle.addEventListener('change', function() {
             localStorage.setItem('deleteWarnConfirm', this.checked ? '1' : '0');
-            showToast(this.checked ? 'Delete confirmation enabled' : 'Delete confirmation disabled - delete langsung tanpa konfirmasi', 'info');
+            showToast(this.checked ? 'Delete confirmation enabled' : 'Delete confirmation disabled - deletes immediately without confirmation', 'info');
         });
     }
 

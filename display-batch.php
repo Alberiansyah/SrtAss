@@ -40,9 +40,10 @@ $dictionary = $_SESSION['dictionary'] ?? [];
             document.documentElement.setAttribute('data-theme', theme);
         })();
     </script>
+    <script>window.CSRF_TOKEN=<?= json_encode(csrfToken()) ?>;</script>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-    <link rel="stylesheet" href="content/css/theme.css">
+    <link rel="stylesheet" href="content/css/theme.css?v=<?= time() ?>">
     <link rel="stylesheet" href="content/css/editor.css?v=<?= time() ?>">
     <style>
         :root {
@@ -937,7 +938,7 @@ $dictionary = $_SESSION['dictionary'] ?? [];
                             <i class="fas fa-search"></i>
                             <input type="text" id="subtitleSearch" placeholder="Search subtitles...">
                         </div>
-                        <label class="delete-warn-toggle" title="Aktif: tampilkan konfirmasi sebelum delete. Nonaktif: tombol delete langsung menghapus tanpa konfirmasi.">
+                        <label class="delete-warn-toggle" title="When enabled: show a confirmation before delete. When disabled: the delete button deletes immediately without confirmation.">
                             <input type="checkbox" id="deleteWarnToggle"> Confirm delete
                         </label>
                         <div class="batch-toolbar" id="batchToolbar">
@@ -1060,6 +1061,7 @@ $dictionary = $_SESSION['dictionary'] ?? [];
                             <?php endif; ?>
                         </div>
                         <form method="post">
+                            <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrfToken()) ?>">
                             <button type="submit" name="clear_session" class="btn-clear-session">
                                 <i class="fas fa-trash-alt"></i> Clear Session
                             </button>
@@ -1437,6 +1439,8 @@ $dictionary = $_SESSION['dictionary'] ?? [];
         </div>
     </div>
 
+    <script src="content/js/csrf.js?v=<?= time() ?>"></script>
+    <script src="content/js/editor-core.js?v=<?= time() ?>"></script>
     <script>
         // Batch data - make accessible globally
         window.batchFiles = <?= json_encode($batchData, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>;
@@ -1454,7 +1458,7 @@ $dictionary = $_SESSION['dictionary'] ?? [];
             $('#deleteWarnToggle').prop('checked', isDeleteConfirmEnabled());
             $('#deleteWarnToggle').on('change', function() {
                 localStorage.setItem('deleteWarnConfirm', this.checked ? '1' : '0');
-                showToast(this.checked ? 'Delete confirmation enabled' : 'Delete confirmation disabled - delete langsung tanpa konfirmasi', 'info');
+                showToast(this.checked ? 'Delete confirmation enabled' : 'Delete confirmation disabled - deletes immediately without confirmation', 'info');
             });
             
             if (videoPlayer) {
@@ -1467,7 +1471,17 @@ $dictionary = $_SESSION['dictionary'] ?? [];
                     // Terapkan posisi yang diklik sebelum video di-load (timeline: fraction, row subtitle: time)
                     if (window.pendingSeek && isFinite(duration) && duration > 0) {
                         if (typeof window.pendingSeek.time === 'number') {
-                            videoPlayer.currentTime = window.pendingSeek.time;
+                            if (!fpsEstimate || fpsEstimate <= 0) {
+                                // Kalibrasi jalan dulu (tanpa play); sinkron tampilan diulang
+                                // via callback `then` setelah seek terkalibrasi diterapkan
+                                calibrateFpsViaSeek(window.pendingSeek.time, 'start', function() {
+                                    currentTime = videoPlayer.currentTime;
+                                    updateSlider();
+                                    updateTimeDisplay();
+                                });
+                            } else {
+                                videoPlayer.currentTime = aegQuantize(window.pendingSeek.time, 'start');
+                            }
                         } else if (typeof window.pendingSeek.fraction === 'number') {
                             videoPlayer.currentTime = window.pendingSeek.fraction * duration;
                         }
@@ -1557,10 +1571,6 @@ $dictionary = $_SESSION['dictionary'] ?? [];
                 // Using overlay-based subtitle display
                 console.log('Subtitles will be displayed via overlay');
                 showToast('Subtitles loaded to video', 'success');
-            }
-            
-            function convertToVTTTime(timeStr) {
-                return timeStr.replace(',', '.');
             }
             
             function assToHtml(text, enableStylePreview) {
@@ -1857,10 +1867,6 @@ $dictionary = $_SESSION['dictionary'] ?? [];
                 });
             }
             
-            function escapeHtml(text) {
-                return $('<div>').text(text).html();
-            }
-            
             // ======= Refresh Subtitle List (no reload) =======
             window.refreshBatchSubtitleList = function refreshBatchSubtitleList() {
                 clearSelection();
@@ -2129,9 +2135,11 @@ $dictionary = $_SESSION['dictionary'] ?? [];
                         if (videoPlayer) videoPlayer.currentTime = Math.min(duration, currentTime + 5);
                         break;
                     case 'ArrowUp':
+                        e.preventDefault();
                         prevSubtitle();
                         break;
                     case 'ArrowDown':
+                        e.preventDefault();
                         nextSubtitle();
                         break;
                     case 's':
@@ -2197,207 +2205,6 @@ $dictionary = $_SESSION['dictionary'] ?? [];
             $(`#subtitleList-${currentFileIndex} .subtitle-row`).show();
         }
         
-        function togglePlay() {
-            if (!videoPlayer) return;
-            isPlaying ? videoPlayer.pause() : videoPlayer.play();
-        }
-        
-        function updatePlayButton() {
-            $('#playBtn i').attr('class', isPlaying ? 'fas fa-pause' : 'fas fa-play');
-        }
-        
-        function skipBackward() {
-            if (videoPlayer) videoPlayer.currentTime = Math.max(0, currentTime - 5);
-        }
-        
-        function skipForward() {
-            if (videoPlayer) videoPlayer.currentTime = Math.min(duration, currentTime + 5);
-        }
-        
-        // === Info frame ala Aegisub: timestamp frame, nomor frame, offset ke baris aktif ===
-        // === Info frame ala Aegisub: timestamp frame, nomor frame, offset ke baris aktif ===
-        // Model CFR (constant frame rate) seperti timecode Aegisub:
-        // frame ke-n menempati rentang waktu [n/fps, (n+1)/fps)
-        let fpsEstimate = null;
-        let ptsOffset = 0;          // K: PTS index frame file pertama = round(epochPts * fps)
-        let epochPts = null;        // PTS frame pertama stream (probe seek ke ~0); null = belum diukur
-        let fpsRates = [];          // sampel instantaneous fps dari playback berurutan
-        let lastFrameTime = null;   // mediaTime sampel terakhir untuk deteksi frame berurutan
-        let frameTrackingStarted = false;
-        function snapFps(f) {
-            // Rekali ke nilai fps standar agar presisi ms frameTime sama dengan Aegisub
-            const std = [24000 / 1001, 24, 25, 30000 / 1001, 30, 48, 50, 60000 / 1001, 60, 90, 100, 120];
-            for (let i = 0; i < std.length; i++) {
-                if (Math.abs(f - std[i]) < 0.02) return std[i];
-            }
-            if (Math.abs(f - Math.round(f)) < 0.01) return Math.round(f);
-            return f;
-        }
-        function startFrameTracking() {
-            if (frameTrackingStarted || !videoPlayer || !videoPlayer.requestVideoFrameCallback) return;
-            frameTrackingStarted = true;
-            const onFrame = function(now, metadata) {
-                const t = metadata.mediaTime;
-                if (lastFrameTime !== null) {
-                    const dt = t - lastFrameTime;
-                    // Hanya frame berurutan normal saat playback (bukan efek seek) yang dikalibrasi
-                    if (dt > 0 && dt < 0.2) {
-                        fpsRates.push(1 / dt);
-                        if (fpsRates.length > 240) fpsRates.shift();
-                        if (fpsRates.length >= 5) {
-                            const sorted = fpsRates.slice().sort(function(a, b) { return a - b; });
-                            fpsEstimate = snapFps(sorted[Math.floor(sorted.length / 2)]);
-                        }
-                    }
-                }
-                lastFrameTime = t;
-                videoPlayer.requestVideoFrameCallback(onFrame);
-            };
-            videoPlayer.requestVideoFrameCallback(onFrame);
-        }
-        function resetFrameTracking() {
-            fpsEstimate = null;
-            ptsOffset = 0;
-            epochPts = null;
-            fpsRates = [];
-            lastFrameTime = null;
-            frameTrackingStarted = false;
-        }
-        function frameInfoAt(t) {
-            if (!fpsEstimate || fpsEstimate <= 0) return null;
-            // Browser memakai sumbu PTS asli file: currentTime t menampilkan frame file
-            // dengan PTS index floor(t*fps) (di awal stream clamp ke frame pertama yang
-            // ada). Frame Aegisub f = frame file f = PTS (f+K)/fps, jadi frame Aegisub
-            // yang tampil di t = floor(t*fps) - K.
-            // Label waktu frame ala Aegisub TimeAtFrame CFR: round(f*1000/fps) ms
-            const frame = Math.max(0, Math.floor(t * fpsEstimate) - ptsOffset);
-            const timeMs = Math.round(frame * 1000 / fpsEstimate);
-            return { frame: frame, frameTime: timeMs / 1000 };
-        }
-        // Semantik FrameAtTime Aegisub (libaegisub/common/vfr.cpp):
-        // START = frame pertama yang mulai pada/atau setelah waktu (ceil)
-        // EXACT = frame yang berisi waktu ts (ceil((T+1)*fps/1000) - 1)
-        function aegFrameStart(ms) { return Math.ceil(ms * fpsEstimate / 1000); }
-        function aegFrameExact(ms) { return Math.ceil((ms + 1) * fpsEstimate / 1000) - 1; }
-        // Seek agar browser menampilkan frame Aegisub f (= frame file f, PTS (f+K)/fps):
-        // browser menampilkan PTS index floor(t*fps), jadi seek ke (K+f+0.4)/fps.
-        // 0.4 (bukan 0.5) agar target aman di dalam window frame f, jauh dari batas
-        // rounding X.5 yang terbukti ambigu di Chrome.
-        function aegSeekTime(f) { return (ptsOffset + f + 0.4) / fpsEstimate; }
-        // Kuantisasi seek ke frame terdekat ala Aegisub; fallback raw jika belum terkalibrasi
-        function aegQuantize(time, mode) {
-            if (!fpsEstimate || fpsEstimate <= 0) return time;
-            return aegSeekTime(mode === 'exact' ? aegFrameExact(time * 1000) : aegFrameStart(time * 1000));
-        }
-        // === Kalibrasi fps + offset PTS TANPA play ===
-        // rVFC fire saat seek meski paused (callback didaftar sebelum seek).
-        // Fakta terbukti (PSNR piksel) di video user:
-        //  - Browser memakai sumbu PTS asli file: frame yang TAMPIL pada currentTime t
-        //    = frame file dengan PTS index floor(t*fps); di awal stream clamp ke frame
-        //    pertama yang ada (PTS index K).
-        //  - Frame Aegisub f = frame file f = PTS index (f+K). Jadi:
-        //    frame Aegisub yang tampil di t = floor(t*fps) - K.
-        //  - epochPts = PTS frame pertama stream = mediaTime hasil seek ke ~0
-        //    (TERBUKTI: 0.000001 -> 0.064516). K = round(epochPts * fps).
-        let calibratingFps = false;
-        function computePtsOffset() {
-            if (epochPts === null || !fpsEstimate || fpsEstimate <= 0) return 0;
-            return Math.max(0, Math.round(epochPts * fpsEstimate));
-        }
-        function fpsFromProbes(ts, ms) {
-            const cands = [24000 / 1001, 24, 25, 30000 / 1001, 30, 48, 50, 60000 / 1001, 60];
-            for (let i = 10; i <= 240; i++) cands.push(i);
-            cands.sort(function(a, b) { return a - b; });
-            for (let c = 0; c < cands.length; c++) {
-                const F = cands[c];
-                let ok = true;
-                for (let i = 0; i < ts.length && ok; i++) {
-                    const g = Math.round(ms[i] * F);          // PTS index frame yang disajikan
-                    // Harus tepat di grid F (toleransi 0.05 frame) ...
-                    if (Math.abs(g / F - ms[i]) * F > 0.05) { ok = false; break; }
-                    // ... DAN sama dengan PTS index yang diminta: floor(t*F)
-                    if (Math.abs(g - Math.floor(ts[i] * F + 1e-6)) > 0) { ok = false; break; }
-                }
-                if (ok) return F;
-            }
-            return null;
-        }
-        function applyCalibratedSeek(time, mode) {
-            videoPlayer.currentTime = aegQuantize(time, mode);
-            currentTime = videoPlayer.currentTime;
-            updateSlider();
-            updateTimeDisplay();
-        }
-        function calibrateFpsViaSeek(targetTime, mode, then) {
-            const v = videoPlayer;
-            if (calibratingFps || !v || !v.requestVideoFrameCallback ||
-                !isFinite(v.duration) || v.duration <= 0 || v.readyState < 1) {
-                applyCalibratedSeek(targetTime, mode);
-                if (then) then();
-                return;
-            }
-            calibratingFps = true;
-            const el = document.getElementById('aegisubInfo');
-            if (el) el.textContent = 'Frame: kalibrasi fps (sekali saja, tanpa play)...';
-            const d = v.duration;
-            // Probe 0 = epoch: seek ke ~0 membaca PTS frame pertama stream (epochPts),
-            // dasar perhitungan K. Probe 1-3 mengukur grid fps di posisi jauh dari awal.
-            const probes = [0.000001, d * 0.12 + 0.513, d * 0.5 + 0.513, d * 0.85 + 0.513].map(function(t) {
-                return Math.min(t, d - 0.2);
-            });
-            const ts = [], ms = [];
-            let idx = 0;
-            const finish = function() {
-                // Probe 0 (epoch) dipakai utk epochPts, sisanya utk deteksi fps
-                if (ms.length) epochPts = ms[0];
-                const tsFps = ts.slice(1), msFps = ms.slice(1);
-                const F = msFps.length ? fpsFromProbes(tsFps, msFps) : null;
-                calibratingFps = false;
-                if (F) {
-                    fpsEstimate = snapFps(F);
-                    ptsOffset = computePtsOffset();
-                    fpsRates = [];
-                    lastFrameTime = null;
-                }
-                applyCalibratedSeek(targetTime, mode);
-                if (then) then();
-                updateTimeDisplay();
-            };
-            const nextProbe = function() {
-                if (idx >= probes.length) { finish(); return; }
-                const t = probes[idx++];
-                let done = false;
-                const to = setTimeout(function() { if (!done) { done = true; nextProbe(); } }, 1500);
-                v.requestVideoFrameCallback(function(now, md) {
-                    if (done) return;
-                    done = true;
-                    clearTimeout(to);
-                    ts.push(t); ms.push(md.mediaTime);
-                    nextProbe();
-                });
-                v.currentTime = t;
-            };
-            // Basahkan satu siklus presentasi dulu agar sampel probe pertama tidak
-            // memakan frame sisa seek terakhir user
-            const bootTo = setTimeout(function() { bootDone(); }, 800);
-            let booted = false;
-            const bootDone = function() {
-                if (booted) return;
-                booted = true;
-                clearTimeout(bootTo);
-                nextProbe();
-            };
-            v.requestVideoFrameCallback(function() { bootDone(); });
-        }
-        function formatFrameTime(seconds) {
-            // Format ala Aegisub: 0:00:31.548 (jam tanpa leading zero, pemisah titik)
-            const totalMs = Math.max(0, Math.round(seconds * 1000));
-            const h = Math.floor(totalMs / 3600000);
-            const m = Math.floor((totalMs % 3600000) / 60000);
-            const s = Math.floor((totalMs % 60000) / 1000);
-            const ms = totalMs % 1000;
-            return h + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0') + '.' + String(ms).padStart(3, '0');
-        }
         function updateAegisubInfo() {
             const el = document.getElementById('aegisubInfo');
             if (!el) return;
@@ -2407,7 +2214,7 @@ $dictionary = $_SESSION['dictionary'] ?? [];
             }
             const fi = frameInfoAt(currentTime);
             if (!fi) {
-                el.textContent = 'Frame: play video sebentar untuk kalibrasi fps...';
+                el.textContent = 'Frame: play the video briefly to calibrate fps...';
                 return;
             }
             let offsets = '';
@@ -2426,38 +2233,6 @@ $dictionary = $_SESSION['dictionary'] ?? [];
             el.textContent = formatFrameTime(fi.frameTime) + ' - frame ' + fi.frame + offsets;
         }
 
-        function updateTimeDisplay() {
-            $('#currentTime').text(formatTime(currentTime));
-            $('#totalTime').text(formatTime(duration));
-            updateAegisubInfo();
-        }
-        
-        function formatTime(seconds) {
-            if (isNaN(seconds) || !isFinite(seconds)) return '00:00:00,000';
-            // Bulatkan total ms dulu supaya bebas dari floating-point error
-            // (mis. 24.258 tersimpan sebagai 24.257999... -> floor memberi 257, bukan 258)
-            const totalMs = Math.max(0, Math.round(seconds * 1000));
-            const h = Math.floor(totalMs / 3600000);
-            const m = Math.floor((totalMs % 3600000) / 60000);
-            const s = Math.floor((totalMs % 60000) / 1000);
-            const ms = totalMs % 1000;
-            return [h, m, s].map(v => v.toString().padStart(2, '0')).join(':') + ',' + String(ms).padStart(3, '0');
-        }
-        
-        function parseTimestamp(ts) {
-            const parts = ts.replace(',', '.').split(':');
-            if (parts.length !== 3) return 0;
-            return parseInt(parts[0]) * 3600 + parseInt(parts[1]) * 60 + parseFloat(parts[2]);
-        }
-        
-        function updateSlider() {
-            if (duration > 0) {
-                const progress = (currentTime / duration) * 100;
-                $('#timelineSlider').val(progress);
-                $('#timelineProgress').css('width', progress + '%');
-            }
-        }
-        
         function renderTimelineBlocks() {
             const container = $('#subtitleBlocks');
             container.empty();
@@ -2557,46 +2332,6 @@ $dictionary = $_SESSION['dictionary'] ?? [];
                 const modified = $(this).find('.subtitle-modified').text().toLowerCase();
                 $(this).toggle(original.includes(lowerQuery) || modified.includes(lowerQuery));
             });
-        }
-        
-        function assToHtml(text, enableStylePreview) {
-            var result = text;
-            if (enableStylePreview) {
-                result = result.replace(/\{\\c&H([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})&?\}/g, function(m,b,g,r){return '<span style="color:#'+r+g+b+'">';});
-                result = result.replace(/\{\\c\}/g, '</span>');
-                result = result.replace(/\{\\fs(\d+)\}/g, '<span style="font-size:$1px">');
-                result = result.replace(/\{\\fn([^}]+)\}/g, '<span style="font-family:\'$1\'">');
-                result = result.replace(/\{\\b(\d+)\}/g, function(m,v){return v==='1'?'<b>':'</b>';});
-                result = result.replace(/\{\\i(\d+)\}/g, function(m,v){return v==='1'?'<i>':'</i>';});
-                result = result.replace(/\{\\u(\d+)\}/g, function(m,v){return v==='1'?'<u>':'</u>';});
-                result = result.replace(/\{\\s(\d+)\}/g, function(m,v){return v==='1'?'<s>':'</s>';});
-                result = result.replace(/\{\\bord([\d.]+)\}/g, function(m,v){return '<span style="text-shadow:0 0 '+(parseFloat(v)*2)+'px #000">';});
-                result = result.replace(/\{\\shad([\d.]+)\}/g, function(m,v){var o=parseFloat(v);return '<span style="text-shadow:'+o+'px '+o+'px '+(o*2)+'px #000">';});
-                result = result.replace(/\{\\an(\d+)\}/g, function(m,v){var a={1:'left',2:'center',3:'right',4:'left',5:'center',6:'right',7:'left',8:'center',9:'right'};return '<span style="display:block;text-align:'+(a[v]||'center')+'">';});
-            }
-            result = result.replace(/\{\\b1\}([\s\S]*?)\{\\b0\}/g, '<b>$1</b>');
-            result = result.replace(/\{\\i1\}([\s\S]*?)\{\\i0\}/g, '<i>$1</i>');
-            result = result.replace(/\{\\u1\}([\s\S]*?)\{\\u0\}/g, '<u>$1</u>');
-            result = result.replace(/\{\\s1\}([\s\S]*?)\{\\s0\}/g, '<s>$1</s>');
-            result = result.replace(/\{[^}]*\}/g, '');
-            if (enableStylePreview) {
-                var oc = (result.match(/<span/g)||[]).length;
-                var cc = (result.match(/<\/span>/g)||[]).length;
-                for (var i=cc;i<oc;i++) result += '</span>';
-            }
-            return result.replace(/\n/g, '<br>');
-        }
-        
-        function htmlToAss(html) {
-            var text = html
-                .replace(/<br\s*\/?>/gi, '\n')
-                .replace(/<b>(.*?)<\/b>/gi, '{\\b1}$1{\\b0}')
-                .replace(/<i>(.*?)<\/i>/gi, '{\\i1}$1{\\i0}')
-                .replace(/<u>(.*?)<\/u>/gi, '{\\u1}$1{\\u0}')
-                .replace(/<s>(.*?)<\/s>/gi, '{\\s1}$1{\\s0}')
-                .replace(/<[^>]*>/g, '')
-                .replace(/&nbsp;/g, ' ');
-            return $('<div>').html(text).text().trim();
         }
         
         function editSubtitle(fileIndex, index) {
@@ -2752,6 +2487,7 @@ $dictionary = $_SESSION['dictionary'] ?? [];
             const subtitleType = $('#subtitleType').val() || 'anime';
             
             const form = $('<form method="post">');
+            form.append($('<input name="csrf_token">').val(window.CSRF_TOKEN || ''));
             form.append($('<input name="batch_download">').val('1'));
             form.append($('<input name="format">').val(format));
             form.append($('<input name="subtitle_type">').val(subtitleType));
@@ -2799,50 +2535,6 @@ $dictionary = $_SESSION['dictionary'] ?? [];
         
         // Resize video panel with better UX
         let isVideoLarge = false;
-        function resizeVideoPanel(delta) {
-            const panel = document.getElementById('videoPanel');
-            const defaultHeight = 280;
-            const largeHeight = 500;
-            const minHeight = 150;
-            
-            if (delta > 0) {
-                // Toggle between default and large
-                if (!isVideoLarge) {
-                    panel.style.minHeight = largeHeight + 'px';
-                    panel.style.height = largeHeight + 'px';
-                    isVideoLarge = true;
-                } else {
-                    panel.style.minHeight = defaultHeight + 'px';
-                    panel.style.height = defaultHeight + 'px';
-                    isVideoLarge = false;
-                }
-            } else {
-                // Shrink
-                const currentHeight = parseInt(panel.style.minHeight) || defaultHeight;
-                const newHeight = Math.max(minHeight, currentHeight - 50);
-                panel.style.minHeight = newHeight + 'px';
-                panel.style.height = newHeight + 'px';
-                isVideoLarge = false;
-            }
-        }
-        
-        // ======= Subtitle Position Toggle =======
-        function toggleSubtitlePosition() {
-            const overlay = document.getElementById('videoSubtitleOverlay');
-            const icon = document.getElementById('subtitlePosIcon');
-            overlay.classList.toggle('top');
-            const isTop = overlay.classList.contains('top');
-            icon.className = isTop ? 'fas fa-chevron-up' : 'fas fa-chevron-down';
-            localStorage.setItem('subtitlePosition', isTop ? 'top' : 'bottom');
-        }
-        
-        function togglePanel(header) {
-            header.closest('.panel-section').classList.toggle('collapsed');
-        }
-        
-        function showShortcuts() {
-            $('#shortcutsModal').addClass('active');
-        }
         
         function showStatistics() {
             const subs = window.batchFiles?.[currentFileIndex]?.subtitles;
@@ -2901,21 +2593,6 @@ $dictionary = $_SESSION['dictionary'] ?? [];
             });
             
             $('#statisticsModal').addClass('active');
-        }
-        
-        function formatTimecode(seconds) {
-            const h = String(Math.floor(seconds / 3600)).padStart(2, '0');
-            const m = String(Math.floor((seconds % 3600) / 60)).padStart(2, '0');
-            const s = String(Math.floor(seconds % 60)).padStart(2, '0');
-            const ms = String(Math.round((seconds % 1) * 1000)).padStart(3, '0');
-            return h + ':' + m + ':' + s + ',' + ms;
-        }
-        
-        function secondsToDuration(seconds) {
-            const h = Math.floor(seconds / 3600);
-            const m = Math.floor((seconds % 3600) / 60);
-            const s = Math.floor(seconds % 60);
-            return h + 'h ' + m + 'm ' + s + 's';
         }
         
         function showTiming() {
@@ -3276,14 +2953,6 @@ $dictionary = $_SESSION['dictionary'] ?? [];
             window.location.href = 'includes/export-words.php?batch_mode=1';
         }
         
-        function escapeHtml(text) {
-            return $('<div>').text(text).html();
-        }
-        
-        function openModal(id) {
-            $('#' + id).addClass('active');
-        }
-        
         // ======= Readability =======
         function calculateReadability() {
             let total = 0, cpsIssues = 0, cplIssues = 0, durIssues = 0;
@@ -3338,7 +3007,7 @@ $dictionary = $_SESSION['dictionary'] ?? [];
             openModal('readabilityModal');
         }
         function parseTime(str) { str=str.replace(',','.'); var p=str.split(':'); if(p.length===3) return parseInt(p[0])*3600+parseInt(p[1])*60+parseFloat(p[2]); return 0; }
-        function navigateToLine(index) { closeModal('readabilityModal'); var r=$('.subtitle-row[data-index="'+index+'"]'); if(r.length) { r.click(); r[0].scrollIntoView({behavior:'smooth',block:'center'}); } }
+        function navigateToLine(index) { closeModal('readabilityModal'); var r=$('.subtitle-row[data-file="'+currentFileIndex+'"][data-index="'+index+'"]'); if(r.length) { r.click(); r[0].scrollIntoView({behavior:'smooth',block:'center'}); } }
         
         // ======= Version History =======
         function saveManualSnapshot() {
@@ -3348,20 +3017,6 @@ $dictionary = $_SESSION['dictionary'] ?? [];
         }
         function saveAutoSnapshot(label) {
             $.post('version-history.php', {action:'snapshot',label:label,file_index:currentFileIndex}, function(r){ if(r.success) updateVersionCount(); },'json');
-        }
-        
-        var _historySearchTerm = '';
-        
-        function showVersionHistory() {
-            _historySearchTerm = '';
-            $('#historySearch').val('');
-            refreshHistoryList();
-            openModal('versionHistoryModal');
-        }
-        
-        function filterHistory(term) {
-            _historySearchTerm = term;
-            refreshHistoryList();
         }
         
         function refreshHistoryList() {
@@ -3525,22 +3180,6 @@ $dictionary = $_SESSION['dictionary'] ?? [];
         }
         
         // ======= Confirm Dialog =======
-        let _confirmCallback = null;
-        function showConfirm(title, message, callback) {
-            $('#confirmTitle').text(title);
-            $('#confirmMessage').text(message);
-            $('#confirmOkText').text(title);
-            _confirmCallback = callback;
-            $('#confirmModal').addClass('active');
-            $('#confirmModal #confirmOk').off('click').on('click', function() {
-                $('#confirmModal').removeClass('active');
-                if (_confirmCallback) { _confirmCallback(); _confirmCallback = null; }
-            });
-            $('#confirmModal #confirmCancel, #confirmModal #confirmClose').off('click').on('click', function() {
-                $('#confirmModal').removeClass('active');
-                _confirmCallback = null;
-            });
-        }
         $(document).on('click', '#confirmModal', function(e) {
             if ($(e.target).is('#confirmModal')) {
                 $('#confirmModal').removeClass('active');
@@ -3550,57 +3189,8 @@ $dictionary = $_SESSION['dictionary'] ?? [];
 
         // ======= Delete Confirm Toggle =======
         // Default nyala (true). Pilihan disimpan di localStorage.
-        function isDeleteConfirmEnabled() {
-            return localStorage.getItem('deleteWarnConfirm') !== '0';
-        }
 
-        function showToast(message, type = 'success') {
-            let container = $('.toast-container');
-            if (!container.length) {
-                container = $('<div class="toast-container"></div>');
-                $('body').append(container);
-            }
-            
-            const icons = {
-                success: 'fa-check-circle',
-                error: 'fa-times-circle',
-                warning: 'fa-exclamation-triangle',
-                info: 'fa-info-circle'
-            };
-            
-            const toast = $(`<div class="toast ${type}">
-                <i class="fas ${icons[type]}"></i>
-                <p>${message}</p>
-            </div>`);
-            
-            container.append(toast);
-            
-            setTimeout(function() {
-                toast.remove();
-            }, 3000);
-        }
-        
         // ======= Theme Toggle =======
-        function toggleTheme() {
-            const currentTheme = document.documentElement.getAttribute('data-theme') || 'dark';
-            const newTheme = currentTheme === 'light' ? 'dark' : 'light';
-            localStorage.setItem('theme', newTheme);
-            applyTheme(newTheme);
-        }
-        
-        function applyTheme(theme) {
-            document.documentElement.setAttribute('data-theme', theme);
-            const iconBtn = document.querySelector('#themeToggle i');
-            if (iconBtn) {
-                if (theme === 'dark') {
-                    iconBtn.classList.remove('fa-moon');
-                    iconBtn.classList.add('fa-sun');
-                } else {
-                    iconBtn.classList.remove('fa-sun');
-                    iconBtn.classList.add('fa-moon');
-                }
-            }
-        }
 
         // Initialize theme on load
         $(document).ready(function() {

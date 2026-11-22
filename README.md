@@ -207,8 +207,7 @@
 │   ├── dictionary-list.php      Expandable dictionary grid
 │   ├── subtitle-table.php       AJAX-loaded subtitle table
 │   └── ...                      Modal partials (download, merge, confirm, shortcuts)
-├── vendor/sastrawi/             Indonesian stemmer library
-└── backup/                      Archived CSS
+└── vendor/sastrawi/             Indonesian stemmer library
 ```
 
 ## Setup
