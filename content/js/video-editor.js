@@ -201,7 +201,12 @@ $(document).ready(function() {
         $('.subtitle-item').on('click', function() {
             const index = parseInt($(this).data('index'));
             selectSubtitle(index);
-            video.currentTime = parsedSubtitles[index].startTime;
+            if (!fpsEstimate || fpsEstimate <= 0) {
+                // Belum terkalibrasi: kalibrasi via seek (tanpa play), lalu seek presisi frame
+                calibrateFpsViaSeek(parsedSubtitles[index].startTime, 'start');
+            } else {
+                video.currentTime = aegQuantize(parsedSubtitles[index].startTime, 'start');
+            }
             video.play();
         });
     }
@@ -269,6 +274,8 @@ $(document).ready(function() {
     // Model CFR (constant frame rate) seperti timecode Aegisub:
     // frame ke-n menempati rentang waktu [n/fps, (n+1)/fps)
     let fpsEstimate = null;
+    let ptsOffset = 0;          // K: PTS index frame file pertama = round(epochPts * fps)
+    let epochPts = null;        // PTS frame pertama stream (probe seek ke ~0); null = belum diukur
     let fpsRates = [];          // sampel instantaneous fps dari playback berurutan
     let lastFrameTime = null;   // mediaTime sampel terakhir untuk deteksi frame berurutan
     let frameTrackingStarted = false;
@@ -305,14 +312,133 @@ $(document).ready(function() {
     }
     function resetFrameTracking() {
         fpsEstimate = null;
+        ptsOffset = 0;
+        epochPts = null;
         fpsRates = [];
         lastFrameTime = null;
         frameTrackingStarted = false;
     }
     function frameInfoAt(t) {
         if (!fpsEstimate || fpsEstimate <= 0) return null;
-        const frame = Math.max(0, Math.round(t * fpsEstimate));
-        return { frame: frame, frameTime: frame / fpsEstimate };
+        // Browser memakai sumbu PTS asli file: currentTime t menampilkan frame file
+        // dengan PTS index floor(t*fps) (di awal stream clamp ke frame pertama yang
+        // ada). Frame Aegisub f = frame file f = PTS (f+K)/fps, jadi frame Aegisub
+        // yang tampil di t = floor(t*fps) - K.
+        // Label waktu frame ala Aegisub TimeAtFrame CFR: round(f*1000/fps) ms
+        const frame = Math.max(0, Math.floor(t * fpsEstimate) - ptsOffset);
+        const timeMs = Math.round(frame * 1000 / fpsEstimate);
+        return { frame: frame, frameTime: timeMs / 1000 };
+    }
+    // Semantik FrameAtTime Aegisub (libaegisub/common/vfr.cpp):
+    // START = frame pertama yang mulai pada/atau setelah waktu (ceil)
+    // EXACT = frame yang berisi waktu ts (ceil((T+1)*fps/1000) - 1)
+    function aegFrameStart(ms) { return Math.ceil(ms * fpsEstimate / 1000); }
+    function aegFrameExact(ms) { return Math.ceil((ms + 1) * fpsEstimate / 1000) - 1; }
+    // Seek agar browser menampilkan frame Aegisub f (= frame file f, PTS (f+K)/fps):
+    // browser menampilkan PTS index floor(t*fps), jadi seek ke (K+f+0.4)/fps.
+    // 0.4 (bukan 0.5) agar target aman di dalam window frame f, jauh dari batas
+    // rounding X.5 yang terbukti ambigu di Chrome.
+    function aegSeekTime(f) { return (ptsOffset + f + 0.4) / fpsEstimate; }
+    // Kuantisasi seek ke frame terdekat ala Aegisub; fallback raw jika belum terkalibrasi
+    function aegQuantize(time, mode) {
+        if (!fpsEstimate || fpsEstimate <= 0) return time;
+        return aegSeekTime(mode === 'exact' ? aegFrameExact(time * 1000) : aegFrameStart(time * 1000));
+    }
+    // === Kalibrasi fps + offset PTS TANPA play ===
+    // rVFC fire saat seek meski paused (callback didaftar sebelum seek).
+    // Fakta terbukti (PSNR piksel) di video user:
+    //  - Browser memakai sumbu PTS asli file: frame yang TAMPIL pada currentTime t
+    //    = frame file dengan PTS index floor(t*fps); di awal stream clamp ke frame
+    //    pertama yang ada (PTS index K).
+    //  - Frame Aegisub f = frame file f = PTS index (f+K). Jadi:
+    //    frame Aegisub yang tampil di t = floor(t*fps) - K.
+    //  - epochPts = PTS frame pertama stream = mediaTime hasil seek ke ~0
+    //    (TERBUKTI: 0.000001 -> 0.064516). K = round(epochPts * fps).
+    let calibratingFps = false;
+    function computePtsOffset() {
+        if (epochPts === null || !fpsEstimate || fpsEstimate <= 0) return 0;
+        return Math.max(0, Math.round(epochPts * fpsEstimate));
+    }
+    function fpsFromProbes(ts, ms) {
+        const cands = [24000 / 1001, 24, 25, 30000 / 1001, 30, 48, 50, 60000 / 1001, 60];
+        for (let i = 10; i <= 240; i++) cands.push(i);
+        cands.sort(function(a, b) { return a - b; });
+        for (let c = 0; c < cands.length; c++) {
+            const F = cands[c];
+            let ok = true;
+            for (let i = 0; i < ts.length && ok; i++) {
+                const g = Math.round(ms[i] * F);          // PTS index frame yang disajikan
+                // Harus tepat di grid F (toleransi 0.05 frame) ...
+                if (Math.abs(g / F - ms[i]) * F > 0.05) { ok = false; break; }
+                // ... DAN sama dengan PTS index yang diminta: floor(t*F)
+                if (Math.abs(g - Math.floor(ts[i] * F + 1e-6)) > 0) { ok = false; break; }
+            }
+            if (ok) return F;
+        }
+        return null;
+    }
+    function applyCalibratedSeek(time, mode) {
+        video.currentTime = aegQuantize(time, mode);
+        updateTimeDisplay();
+        updateTimeline();
+    }
+    function calibrateFpsViaSeek(targetTime, mode, then) {
+        if (calibratingFps || !video.requestVideoFrameCallback ||
+            !isFinite(videoDuration) || videoDuration <= 0 || video.readyState < 1) {
+            applyCalibratedSeek(targetTime, mode);
+            if (then) then();
+            return;
+        }
+        calibratingFps = true;
+        const d = videoDuration;
+        // Probe 0 = epoch: seek ke ~0 membaca PTS frame pertama stream (epochPts),
+        // dasar perhitungan K. Probe 1-3 mengukur grid fps di posisi jauh dari awal.
+        const probes = [0.000001, d * 0.12 + 0.513, d * 0.5 + 0.513, d * 0.85 + 0.513].map(function(t) {
+            return Math.min(t, d - 0.2);
+        });
+        const ts = [], ms = [];
+        let idx = 0;
+        const finish = function() {
+            // Probe 0 (epoch) dipakai utk epochPts, sisanya utk deteksi fps
+            if (ms.length) epochPts = ms[0];
+            const tsFps = ts.slice(1), msFps = ms.slice(1);
+            const F = msFps.length ? fpsFromProbes(tsFps, msFps) : null;
+            calibratingFps = false;
+            if (F) {
+                fpsEstimate = snapFps(F);
+                ptsOffset = computePtsOffset();
+                fpsRates = [];
+                lastFrameTime = null;
+            }
+            applyCalibratedSeek(targetTime, mode);
+            if (then) then();
+            updateTimeDisplay();
+        };
+        const nextProbe = function() {
+            if (idx >= probes.length) { finish(); return; }
+            const t = probes[idx++];
+            let done = false;
+            const to = setTimeout(function() { if (!done) { done = true; nextProbe(); } }, 1500);
+            video.requestVideoFrameCallback(function(now, md) {
+                if (done) return;
+                done = true;
+                clearTimeout(to);
+                ts.push(t); ms.push(md.mediaTime);
+                nextProbe();
+            });
+            video.currentTime = t;
+        };
+        // Basahkan satu siklus presentasi dulu agar sampel probe pertama tidak
+        // memakan frame sisa seek terakhir user
+        const bootTo = setTimeout(function() { bootDone(); }, 800);
+        let booted = false;
+        const bootDone = function() {
+            if (booted) return;
+            booted = true;
+            clearTimeout(bootTo);
+            nextProbe();
+        };
+        video.requestVideoFrameCallback(function() { bootDone(); });
     }
     function formatFrameTime(seconds) {
         // Format ala Aegisub: 0:00:31.548 (jam tanpa leading zero, pemisah titik)
@@ -337,8 +463,10 @@ $(document).ready(function() {
         }
         let offsets = '';
         if (currentSubtitleIndex >= 0 && parsedSubtitles[currentSubtitleIndex]) {
-            const startMs = Math.round(parsedSubtitles[currentSubtitleIndex].startTime * 1000);
-            const endMs = Math.round(parsedSubtitles[currentSubtitleIndex].endTime * 1000);
+            // Aegisub menyimpan semua waktu dgn granularitas centisecond (format ASS):
+            // bulatkan start/end ke centisecond agar offset identik dengan Aegisub
+            const startMs = Math.round(parsedSubtitles[currentSubtitleIndex].startTime * 100) * 10;
+            const endMs = Math.round(parsedSubtitles[currentSubtitleIndex].endTime * 100) * 10;
             const ftMs = Math.round(fi.frameTime * 1000);
             const startOff = ftMs - startMs;
             const endOff = ftMs - endMs;
@@ -434,13 +562,26 @@ $(document).ready(function() {
             return;
         }
         let targetTime = fraction * videoDuration;
+        let snapped = false;
         // Klik di dalam range subtitle: lompat ke start time sub (presisi milidetik) agar sinkron
         for (let i = 0; i < parsedSubtitles.length; i++) {
             if (targetTime >= parsedSubtitles[i].startTime && targetTime <= parsedSubtitles[i].endTime) {
                 selectSubtitle(i);
                 targetTime = parsedSubtitles[i].startTime;
+                snapped = true;
                 break;
             }
+        }
+        if (fpsEstimate && fpsEstimate > 0) {
+            // Kuantisasi seek ke tengah frame agar gambar preview = frame Aegisub
+            // di waktu ts: START utk klik dalam range sub, EXACT utk klik di gap
+            if (snapped) targetTime = aegSeekTime(aegFrameStart(targetTime * 1000));
+            else targetTime = aegSeekTime(aegFrameExact(targetTime * 1000));
+        }
+        if (!fpsEstimate || fpsEstimate <= 0) {
+            // Belum terkalibrasi: kalibrasi via seek dulu (tanpa play), lalu seek presisi
+            calibrateFpsViaSeek(targetTime, snapped ? 'start' : 'exact');
+            return;
         }
         video.currentTime = targetTime;
         updateTimeDisplay();
