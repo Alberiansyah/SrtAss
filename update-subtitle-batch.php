@@ -12,8 +12,10 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 
         if (isset($_SESSION['batch_files'][$fileIndex]['subtitles'][$subtitleIndex])) {
             $_SESSION['batch_files'][$fileIndex]['subtitles'][$subtitleIndex]['text'] = $_POST['text'];
-            $highlighted = replaceWords(htmlspecialchars($_POST['text'], ENT_QUOTES, 'UTF-8'), true);
-            echo json_encode(['success' => true, 'html' => $highlighted]);
+            // Editan manual user = final; naturalizer jangan memaksa mengganti lagi.
+            $_SESSION['batch_files'][$fileIndex]['subtitles'][$subtitleIndex]['edited'] = true;
+            $highlighted = replaceWords(htmlspecialchars($_POST['text'], ENT_QUOTES, 'UTF-8'), true, null, 'suggest');
+            echo json_encode(['success' => true, 'html' => assTagsToDisplay($highlighted)]);
             exit;
         }
     }

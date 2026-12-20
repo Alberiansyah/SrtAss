@@ -20,9 +20,27 @@ function naturalizer_defaults(): array
         // Sengaja hanya preposisi yang tidak ambigu secara gramatikal.
         // "seperti", "punya", "tanpa" dihapus: bisa verba/konjungsi sehingga
         // merge klitik menghasilkan makna berbeda ("seperti ia katakan").
+        // "buat" tetap di daftar tapi ambigu (verba "membuat" vs preposisi
+        // "untuk"); merge hanya dilakukan jika kata sebelumnya TIDAK termasuk
+        // daftar blocked_prep_preceders (lihat bawah).
         'prepositions' => [
             'dengan', 'untuk', 'buat', 'pada', 'kepada', 'dari', 'tentang',
             'milik', 'bagi', 'terhadap',
+        ],
+        // Preposisi homograf dengan verba lain: merge klitik dilindungi guard
+        // konteks kata sebelumnya.
+        'ambiguous_prepositions' => [
+            'buat',
+        ],
+        // Kata sebelum preposisi ambigu yang menandakan preposisi itu dipakai
+        // sebagai verba/imperatif ("tolong buat aku menjadi pria" = "make me").
+        // Kasus seperti ini TIDAK boleh di-merge ("buatku" salah makna).
+        'blocked_prep_preceders' => [
+            'tolong', 'mohon', 'harap', 'mari', 'ayo', 'yuk', 'coba',
+            'silakan', 'silahkan', 'jangan', 'harus', 'mau', 'ingin',
+            'pengen', 'pingin', 'kepengen', 'bisa', 'dapat', 'akan',
+            'sudah', 'telah', 'pernah', 'sedang', 'masih', 'akan', 'boleh',
+            'mencoba', 'coba-lah', 'membuat', 'bikin', 'biarkan',
         ],
         'pronoun_groups' => [
             1 => ['saya', 'aku'],
@@ -95,7 +113,7 @@ function naturalizer_config(): array
             if (array_key_exists('enabled', $data)) {
                 $config['enabled'] = (bool) $data['enabled'];
             }
-            $listKeys = ['prepositions', 'possessive_nouns', 'blocked_hosts', 'nominal_suffixes'];
+            $listKeys = ['prepositions', 'possessive_nouns', 'blocked_hosts', 'nominal_suffixes', 'ambiguous_prepositions', 'blocked_prep_preceders'];
             foreach ($listKeys as $key) {
                 if (array_key_exists($key, $data) && is_array($data[$key])) {
                     $config[$key] = naturalizer_clean_list($data[$key]);
@@ -305,6 +323,8 @@ function naturalizer_compile(array $dictionary, array $config): array
         'pronoun_group' => $pronounGroup,
         'clitics' => $clitics,
         'prepositions' => array_fill_keys($config['prepositions'], true),
+        'ambiguous_prepositions' => array_fill_keys($config['ambiguous_prepositions'] ?? ['buat'], true),
+        'blocked_preceders' => array_fill_keys($config['blocked_prep_preceders'] ?? [], true),
         'possessive_nouns' => array_fill_keys($config['possessive_nouns'], true),
         'blocked_hosts' => array_fill_keys($config['blocked_hosts'], true),
         'nominal_suffixes' => $config['nominal_suffixes'],
@@ -391,6 +411,24 @@ function naturalizer_dictionary_lookup(string $token, array $compiled): ?string
 }
 
 /**
+ * Ambil kata tunggal tepat sebelum offset byte tertentu (NULL jika tidak ada).
+ */
+function naturalizer_preceding_word(string $text, int $start): ?string
+{
+    if ($start <= 0) {
+        return null;
+    }
+    $before = substr($text, 0, $start);
+    if ($before === false || $before === '') {
+        return null;
+    }
+    if (preg_match('/(\p{L}[\p{L}\p{N}\'’-]*)\s*$/u', $before, $m) !== 1) {
+        return null;
+    }
+    return mb_strtolower($m[1], 'UTF-8');
+}
+
+/**
  * Cari semua match non-overlapping, urut naik berdasarkan byte offset.
  *
  * @return array<int, array{start:int,length:int,original:string,replacement:string,type:string}>
@@ -436,8 +474,20 @@ function naturalizer_matches(string $text, array $dictionary, ?array $config = n
 
         // --- B. Preposisi + pronomina -> klitik ---
         if ($type === null && isset($m['prep'][$index]) && $m['prep'][$index][1] >= 0) {
+            $prep = mb_strtolower($m['prep'][$index][0], 'UTF-8');
+            $prepBlocked = false;
+            if (isset($compiled['ambiguous_prepositions'][$prep])) {
+                // Preposisi ambigu (mis. "buat" bisa verba): jika kata
+                // sebelumnya menandakan verba/imperatif, jangan merge.
+                $preceding = naturalizer_preceding_word($text, (int) $m['prep'][$index][1]);
+                if ($preceding !== null && isset($compiled['blocked_preceders'][$preceding])) {
+                    $prepBlocked = true;
+                }
+            }
             $pronoun = isset($m['pronp'][$index]) ? (string) $m['pronp'][$index][0] : '';
-            $group = $compiled['pronoun_group'][mb_strtolower($pronoun, 'UTF-8')] ?? null;
+            $group = (!$prepBlocked && $pronoun !== '')
+                ? ($compiled['pronoun_group'][mb_strtolower($pronoun, 'UTF-8')] ?? null)
+                : null;
             if ($group !== null && isset($compiled['clitics'][$group])) {
                 // Kapitalisasi preposisi mengikuti teks asli
                 $replacement = $m['prep'][$index][0] . $compiled['clitics'][$group];

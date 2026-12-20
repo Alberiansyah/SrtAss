@@ -716,9 +716,100 @@ function parseAss($content)
     ];
 }
 
-// Proses penggantian kata berdasarkan kamus (single-pass, sadar konteks)
-function replaceWords($text, $applyHighlight = true, ?array $dictionary = null)
+/**
+ * Mode naturalisasi untuk satu baris subtitle.
+ *
+ * Teks hasil editan manual user adalah source of truth (prinsip: autofix
+ * tidak boleh menimpa editan eksplisit user). Baris yang ditandai 'edited'
+ * tidak pernah di-apply paksa:
+ *  - context 'display' (kolom modified): saran tetap ditampilkan sebagai
+ *    underline .suggestion, teks asli editan user dipertahankan.
+ *  - context 'export' (download/konversi): teks user dipakai mentah-mentah.
+ *
+ * @param mixed $subtitle Baris subtitle (array) dari session.
+ * @param string $context 'display' atau 'export'.
+ * @return string 'apply' | 'suggest' | 'off'
+ */
+function naturalizer_line_mode($subtitle, string $context = 'display'): string
 {
+    if (!is_array($subtitle)) {
+        return 'apply';
+    }
+    // User memilih eksplisit memakai teks ori: tidak dinaturalisasi di mana pun
+    if (!empty($subtitle['use_original'])) {
+        return 'off';
+    }
+    if (!empty($subtitle['edited'])) {
+        return $context === 'export' ? 'off' : 'suggest';
+    }
+    return 'apply';
+}
+
+/**
+ * Konversi tag format dasar ASS untuk tampilan HTML (kolom Modified, respons AJAX).
+ * STATEFUL semantik ASS: tag berlaku sampai akhir baris, jadi "{\i1}teks..."
+ * (tanpa penutup) tetap italic sampai akhir — bukan dibuang.
+ * Tag sisa dibuang; \N/\n -> <br>, \h -> spasi. Jangan dipakai untuk ekspor.
+ */
+function assTagsToDisplay($text)
+{
+    $text = (string) $text;
+    $openMap = ['i' => '<i>', 'b' => '<b>', 'u' => '<u>', 's' => '<s>'];
+    $closeMap = ['i' => '</i>', 'b' => '</b>', 'u' => '</u>', 's' => '</s>'];
+    $open = [];
+
+    $parts = preg_split('/(\{\\\\[^}]*\})/', $text, -1, PREG_SPLIT_DELIM_CAPTURE);
+    $out = '';
+    foreach ($parts as $tok) {
+        if ($tok === '' || $tok === null) {
+            continue;
+        }
+        if (preg_match('/^\{\\\\[^}]*\}$/', $tok) === 1) {
+            // Hanya tag \i, \b, \u, \s dengan nilai digit (hindari \fs, \bord, \shad, dst)
+            if (preg_match_all('/\\\\([ibus])(\d*)(?![a-zA-Z0-9])/i', $tok, $mm, PREG_SET_ORDER)) {
+                foreach ($mm as $m) {
+                    $t = strtolower($m[1]);
+                    $v = $m[2];
+                    $on = ($v !== '' && ($v === '1' || (int) $v > 1));
+                    $pos = array_search($t, $open, true);
+                    if ($on && $pos === false) {
+                        $out .= $openMap[$t];
+                        $open[] = $t;
+                    } elseif (!$on && $pos !== false) {
+                        for ($e = count($open) - 1; $e >= $pos; $e--) {
+                            $out .= $closeMap[$open[$e]];
+                        }
+                        array_splice($open, $pos);
+                        for ($r = 0; $r < count($open); $r++) {
+                            $out .= $openMap[$open[$r]];
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        $out .= $tok;
+    }
+    for ($e = count($open) - 1; $e >= 0; $e--) {
+        $out .= $closeMap[$open[$e]];
+    }
+
+    // Hard break & hard space
+    $out = str_replace(['\\N', '\\n'], '<br>', $out);
+    $out = str_replace('\\h', ' ', $out);
+    return $out;
+}
+
+// Proses penggantian kata berdasarkan kamus (single-pass, sadar konteks)
+// $mode: 'apply'  = ganti teks (perilaku lama, highlight opsional)
+//        'suggest' = teks asli dipertahankan, match diberi underline saran
+//        'off'    = teks dikembalikan tanpa diubah
+function replaceWords($text, $applyHighlight = true, ?array $dictionary = null, string $mode = 'apply')
+{
+    if ($mode === 'off') {
+        return $text;
+    }
+
     if ($dictionary === null) {
         $dictionary = $_SESSION['dictionary'] ?? null;
     }
@@ -746,6 +837,11 @@ function replaceWords($text, $applyHighlight = true, ?array $dictionary = null)
 
         if ($match['replacement'] === $match['original']) {
             $result .= substr($text, $start, $length);
+        } elseif ($mode === 'suggest') {
+            // Teks asli dipertahankan; saran hanya ditandai sebagai underline
+            $result .= '<span class="suggestion" data-suggestion="'
+                . htmlspecialchars($match['replacement'], ENT_QUOTES, 'UTF-8')
+                . '">' . substr($text, $start, $length) . '</span>';
         } elseif ($applyHighlight === true) {
             $result .= '<span class="highlight">' . htmlspecialchars($match['replacement'], ENT_QUOTES, 'UTF-8') . '</span>';
         } else {
@@ -767,7 +863,7 @@ function convertToSrt($subtitles)
         $srt .= ($index + 1) . "\n";
         $start = convertTimeToSrt($subtitle['start']);
         $end = convertTimeToSrt($subtitle['end']);
-        $textWithReplacements = replaceWords($subtitle['text'], false); // Tidak menerapkan highlight
+        $textWithReplacements = replaceWords($subtitle['text'], false, null, naturalizer_line_mode($subtitle, 'export'));
 
         // Tambahkan penggantian tag italic dari ASS ke format HTML yang sesuai untuk SRT
         $textWithReplacements = str_replace('{\\i1}', '<i>', $textWithReplacements);
@@ -868,7 +964,7 @@ function convertToAss($subtitles, $subtitleType, $styles = [], $scriptInfo = '',
         $start = convertTimeToAss($subtitle['start']);
         $end = convertTimeToAss($subtitle['end']);
         $style = $subtitle['style'] ?? 'Default';
-        $text = replaceWords($subtitle['text'], false); // No highlight applied
+        $text = replaceWords($subtitle['text'], false, null, naturalizer_line_mode($subtitle, 'export')); // No highlight applied
 
         // Replace <i> with {\i1} and </i> with {\i}
         $text = preg_replace('/<i>(.*?)<\/i>/', '{\i1}$1{\i}', $text);
@@ -1119,6 +1215,12 @@ function getDictionaryChanges($subtitles, ?array $dictionary = null)
         if ($original === '') {
             continue;
         }
+        // Baris yang diedit manual user atau dipilih pakai teks ori: editannya
+        // final, tidak dilaporkan sebagai "dictionary change" lagi (saran tetap
+        // terlihat sebagai underline di kolom modified).
+        if (!empty($sub['edited']) || !empty($sub['use_original'])) {
+            continue;
+        }
 
         $matches = naturalizer_matches($original, $dictionary);
         if (empty($matches)) {
@@ -1170,7 +1272,7 @@ function convertToVtt($subtitles)
     foreach ($subtitles as $subtitle) {
         $start = str_replace(',', '.', convertTimeToSrt($subtitle['start']));
         $end = str_replace(',', '.', convertTimeToSrt($subtitle['end']));
-        $text = replaceWords($subtitle['text'], false);
+        $text = replaceWords($subtitle['text'], false, null, naturalizer_line_mode($subtitle, 'export'));
         $text = stripAssTags($text);
         $vtt .= $start . ' --> ' . $end . "\n";
         $vtt .= $text . "\n\n";
@@ -1189,7 +1291,7 @@ function convertToSbv($subtitles)
         $end = (substr($end, 0, 2) === '00' ? '0' : substr($end, 0, 2)) . substr($end, 2);
         $start = str_replace(',', '.', $start);
         $end = str_replace(',', '.', $end);
-        $text = replaceWords($subtitle['text'], false);
+        $text = replaceWords($subtitle['text'], false, null, naturalizer_line_mode($subtitle, 'export'));
         $text = stripAssTags($text);
         $sbv .= $start . ',' . $end . "\n";
         $sbv .= $text . "\n\n";
@@ -1201,7 +1303,7 @@ function convertToTxt($subtitles, $includeTiming = true)
 {
     $txt = '';
     foreach ($subtitles as $index => $subtitle) {
-        $text = replaceWords($subtitle['text'], false);
+        $text = replaceWords($subtitle['text'], false, null, naturalizer_line_mode($subtitle, 'export'));
         $text = stripAssTags($text);
         if ($includeTiming) {
             $start = str_replace(',', '.', convertTimeToSrt($subtitle['start']));

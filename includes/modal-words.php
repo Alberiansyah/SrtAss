@@ -1,5 +1,5 @@
 <div class="modal-overlay" id="nonIndonesianWordsModal">
-    <div class="modal-content" style="max-width: 800px;">
+    <div class="modal-content" style="max-width: 1600px; width: 95vw;">
         <div class="modal-header">
             <h3>Unrecognized Words</h3>
             <button class="close-btn" onclick="closeModal('nonIndonesianWordsModal'); $('.modal-backdrop').remove(); document.body.classList.remove('modal-open');">&times;</button>
@@ -39,7 +39,7 @@
                 </ul>
             </div>
 
-            <div class="tab-content custom-tab-content p-3" style="max-height: 50vh; overflow-y: auto;">
+            <div class="tab-content custom-tab-content p-3" style="max-height: 70vh; overflow-y: auto;">
                 <?php if (isset($_SESSION['batch_files'])): ?>
                     <?php foreach ($_SESSION['batch_files'] as $index => $file): ?>
                         <div class="tab-pane fade <?= $index === 0 ? 'show active' : '' ?>"

@@ -90,7 +90,7 @@ $(document).ready(function() {
                         index: idx,
                         startTime: parseTime(parts[1].trim()),
                         endTime: parseTime(parts[2].trim()),
-                        text: parts.slice(9).join(',').replace(/\{[^}]*\}/g, '').replace(/\\N/g, '\n').replace(/\\h/g, ' ')
+                        text: parts.slice(9).join(',')
                     });
                 }
             }
@@ -141,9 +141,46 @@ $(document).ready(function() {
         return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     }
 
+    // Konversi tag format dasar ASS ke HTML (setelah escapeHtml).
+    // STATEFUL semantik ASS: "{\i1}teks..." tanpa penutup tetap italic sampai akhir baris.
+    function assFormatTags(escaped) {
+        var openMap = { i: '<i>', b: '<b>', u: '<u>', s: '<s>' };
+        var closeMap = { i: '</i>', b: '</b>', u: '</u>', s: '</s>' };
+        var open = [];
+        var parts = String(escaped).split(/(\{\\[^}]*\})/);
+        var out = '';
+        for (var k = 0; k < parts.length; k++) {
+            var tok = parts[k];
+            if (!tok) continue;
+            if (/^\{\\[^}]*\}$/.test(tok)) {
+                var mm = tok.match(/\\([ibus])(\d*)(?![a-zA-Z0-9])/gi) || [];
+                for (var j = 0; j < mm.length; j++) {
+                    var mv = mm[j].match(/^\\([ibus])(\d*)$/i);
+                    var t = mv[1].toLowerCase();
+                    var v = mv[2];
+                    var on = v !== '' && (v === '1' || parseInt(v, 10) > 1);
+                    var pos = open.indexOf(t);
+                    if (on && pos === -1) {
+                        out += openMap[t];
+                        open.push(t);
+                    } else if (!on && pos !== -1) {
+                        for (var e = open.length - 1; e >= pos; e--) out += closeMap[open[e]];
+                        open.splice(pos);
+                        for (var r = 0; r < open.length; r++) out += openMap[open[r]];
+                    }
+                }
+                continue;
+            }
+            out += tok;
+        }
+        for (var e2 = open.length - 1; e2 >= 0; e2--) out += closeMap[open[e2]];
+        // Hard break ASS (\N, \n) dan hard space (\h)
+        return out.replace(/\\N/g, '<br>').replace(/\\n/g, '<br>').replace(/\\h/g, ' ');
+    }
+
     function getDisplayText(text) {
         if (!showHighlights || typeof fullDictionary === 'undefined' || !fullDictionary) {
-            return escapeHtml(text);
+            return assFormatTags(escapeHtml(text));
         }
         
         let result = text;
@@ -157,13 +194,19 @@ $(document).ready(function() {
             }
         });
         
-        return hasReplacement ? result : escapeHtml(text);
+        return assFormatTags(hasReplacement ? result : escapeHtml(text));
     }
 
     function generateSRT() {
         let srt = '';
         parsedSubtitles.forEach((sub, i) => {
-            srt += `${i + 1}\n${formatTime(sub.startTime, true)} --> ${formatTime(sub.endTime, true)}\n${sub.text}\n\n`;
+            // Ekspor SRT: buang tag ASS dan konversi \N/\h ke teks polos
+            const plainText = sub.text
+                .replace(/\{[^}]*\}/g, '')
+                .replace(/\\N/g, '\n')
+                .replace(/\\n/g, '\n')
+                .replace(/\\h/g, ' ');
+            srt += `${i + 1}\n${formatTime(sub.startTime, true)} --> ${formatTime(sub.endTime, true)}\n${plainText}\n\n`;
         });
         return srt.trim();
     }

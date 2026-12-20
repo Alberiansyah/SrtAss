@@ -734,6 +734,19 @@
     border-radius: 2px;
 }
 
+/* Saran naturalisasi pada baris yang diedit manual user:
+   teks asli dipertahankan, hanya ditandai underline putus-putus */
+.subtitle-modified .suggestion {
+    text-decoration: underline dotted;
+    text-decoration-color: #34d399;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
+    cursor: help;
+}
+[data-theme="light"] .subtitle-modified .suggestion {
+    text-decoration-color: #047857;
+}
+
 .subtitle-original .non-indonesian-word {
     background: rgba(245, 158, 11, 0.2);
     color: #fbbf24;
@@ -859,7 +872,7 @@
 .subtitle-actions {
     display: flex;
     flex-direction: row;
-    gap: 0.1rem;
+    gap: 0;
     align-items: center;
     justify-content: center;
     align-self: center;
@@ -870,7 +883,7 @@
     border: none;
     color: var(--text-muted);
     cursor: pointer;
-    padding: 0.35rem 0.4rem;
+    padding: 0.35rem 0.3rem;
     border-radius: 4px;
     font-size: 0.8rem;
     line-height: 1;
@@ -885,6 +898,21 @@
 .delete-subtitle-btn:hover {
     background: rgba(239, 68, 68, 0.2) !important;
     color: var(--danger) !important;
+}
+
+/* Tombol pilihan sumber teks per baris: magic (naturalisasi) / file (teks ori) */
+.use-source-btn i {
+    font-size: 0.8rem;
+    color: #34d399;
+}
+.use-source-btn.use-ori i {
+    color: #fbbf24;
+}
+[data-theme="light"] .use-source-btn i {
+    color: #047857;
+}
+[data-theme="light"] .use-source-btn.use-ori i {
+    color: #b45309;
 }
 
 /* Batch toolbar buttons */
@@ -1631,8 +1659,20 @@
 
 .uw-row {
     display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 0.5rem;
+}
+
+@media (max-width: 1400px) {
+    .uw-row {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 1200px) {
+    .uw-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
 }
 
 .unknown-word-item {

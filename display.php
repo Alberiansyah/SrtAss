@@ -695,12 +695,15 @@ $styles = $_SESSION['styles'] ?? [];
                             </div>
                             <div class="subtitle-text-container">
                                 <div class="subtitle-original" data-index="<?= $index ?>"><?= highlightIndonesiaWords($subtitle['text'], $index + 1) ?></div>
-                                <div class="subtitle-modified" data-index="<?= $index ?>"><?= replaceWords(htmlspecialchars($subtitle['text'])) ?></div>
+                                <div class="subtitle-modified" data-index="<?= $index ?>"><?= assTagsToDisplay(replaceWords(htmlspecialchars($subtitle['text']), true, null, naturalizer_line_mode($subtitle, 'display'))) ?></div>
                             </div>
                             <div class="subtitle-warnings"></div>
                             <div class="subtitle-actions">
                                 <button class="play-from-btn" data-time="<?= htmlspecialchars($subtitle['start'], ENT_QUOTES, 'UTF-8') ?>" title="Play from here">
                                     <i class="fas fa-play"></i>
+                                </button>
+                                <button class="use-source-btn<?= !empty($subtitle['use_original']) ? ' use-ori' : '' ?>" data-index="<?= $index ?>" title="<?= !empty($subtitle['use_original']) ? 'Pakai teks ori (klik untuk pakai teks ubah)' : 'Pakai teks ubah (klik untuk pakai teks ori)' ?>">
+                                    <i class="fas <?= !empty($subtitle['use_original']) ? 'fa-file-alt' : 'fa-magic' ?>"></i>
                                 </button>
                                 <button class="delete-subtitle-btn" data-index="<?= $index ?>" title="Delete subtitle">
                                     <i class="fas fa-trash"></i>
@@ -711,7 +714,8 @@ $styles = $_SESSION['styles'] ?? [];
                     </div>
                     <textarea id="subtitleDataStore" style="display:none"><?php
                         $subtitleData = array_map(function($s) {
-                            $s['text'] = replaceWords($s['text'], false);
+                            // Export memakai teks final: baris edited tidak dinaturalisasi
+                            $s['text'] = replaceWords($s['text'], false, null, naturalizer_line_mode($s, 'export'));
                             return $s;
                         }, $subtitles);
                         echo htmlspecialchars(json_encode($subtitleData), ENT_QUOTES, 'UTF-8');
@@ -1152,7 +1156,7 @@ $styles = $_SESSION['styles'] ?? [];
 
     <!-- Dictionary Changes Modal -->
     <div class="modal-overlay" id="dictionaryChangesModal">
-        <div class="modal-content" style="max-width: 1000px;">
+        <div class="modal-content" style="max-width: 1600px; width: 95vw;">
             <div class="modal-header">
                 <h3><i class="fas fa-exchange-alt me-2"></i>Dictionary Changes</h3>
                 <button class="close-btn" onclick="closeModal('dictionaryChangesModal')">&times;</button>
@@ -1590,7 +1594,7 @@ $styles = $_SESSION['styles'] ?? [];
                             : '{\\b1}' + text + '{\\b0}';
                     } else if (cmd === 'italic') {
                         newText = text.indexOf('{\\i1}') !== -1
-                            ? text.replace(/\{\\i1\}(.*?)\{\\i0\}/g, '$1').replace(/\{\\i1\}|\{\\i0\}/g, '')
+                            ? text.replace(/\{\\i1\}(.*?)\{\\i0?\}/g, '$1').replace(/\{\\i1\}|\{\\i0?\}/g, '')
                             : '{\\i1}' + text + '{\\i0}';
                     } else if (cmd === 'underline') {
                         newText = text.indexOf('{\\u1}') !== -1
@@ -1859,6 +1863,35 @@ $styles = $_SESSION['styles'] ?? [];
                 const index = $(this).data('index');
                 deleteSubtitle(index);
             });
+
+            // Pilihan sumber teks per baris: ORI (mentah) / MOD (naturalisasi)
+            $(document).on('click', '.use-source-btn', function(e) {
+                e.stopPropagation();
+                const $btn = $(this);
+                const index = $btn.data('index');
+                const currentChoice = $btn.hasClass('use-ori') ? 'original' : 'modified';
+                const newChoice = currentChoice === 'original' ? 'modified' : 'original';
+                $.post('subtitle-source.php', { choice: newChoice, index: index }, function(response) {
+                    if (!response.success) {
+                        showToast('Gagal mengganti sumber teks', 'error');
+                        return;
+                    }
+                    $(`.subtitle-modified[data-index="${index}"]`).html(response.html);
+                    $btn.toggleClass('use-ori', newChoice === 'original')
+                        .attr('title', newChoice === 'original'
+                            ? 'Pakai teks ori (klik untuk pakai teks ubah)'
+                            : 'Pakai teks ubah (klik untuk pakai teks ori)')
+                        .find('i').attr('class', 'fas ' + (newChoice === 'original' ? 'fa-file-alt' : 'fa-magic'));
+                    showToast(newChoice === 'original' ? 'Baris memakai teks ori' : 'Baris memakai teks ubah', 'success');
+                }, 'json').fail(function() {
+                    showToast('Gagal mengganti sumber teks', 'error');
+                });
+            });
+
+            // Batch delete selected
+            $('#batchDelete').on('click', function() {
+                deleteSelectedSubtitles();
+            });
             
             // Batch delete selected
             $('#batchDelete').on('click', function() {
@@ -2070,7 +2103,7 @@ $styles = $_SESSION['styles'] ?? [];
             window.saveUndoState();
             const original = $(`.subtitle-original[data-index="${index}"]`);
             const modified = $(`.subtitle-modified[data-index="${index}"]`);
-            const currentRaw = modified.text();
+            const currentRaw = htmlToAss(modified.html());
             const currentHtml = assToHtml(currentRaw);
             
             const row = $(`.subtitle-row[data-index="${index}"]`);
@@ -2428,10 +2461,10 @@ $styles = $_SESSION['styles'] ?? [];
                 let html = '';
                 if (Array.isArray(data) && data.length > 0) {
                     html += '<div class="unknown-words-list">';
-                    // Group by line number: 2 columns side by side
-                    for (let i = 0; i < data.length; i += 3) {
+                    // Group by line number: 5 columns side by side
+                    for (let i = 0; i < data.length; i += 5) {
                         html += '<div class="uw-row">';
-                        for (let j = i; j < i + 3 && j < data.length; j++) {
+                        for (let j = i; j < i + 5 && j < data.length; j++) {
                             const item = data[j];
                             const lineIndex = parseInt(item.line) - 1;
                             html += `<div class="unknown-word-item" onclick="goToSubtitle(${lineIndex})">
@@ -2468,9 +2501,9 @@ $styles = $_SESSION['styles'] ?? [];
                 let html = '';
                 if (Array.isArray(data) && data.length > 0) {
                     html += '<div class="unknown-words-list">';
-                    for (let i = 0; i < data.length; i += 3) {
+                    for (let i = 0; i < data.length; i += 5) {
                         html += '<div class="uw-row">';
-                        for (let j = i; j < i + 3 && j < data.length; j++) {
+                        for (let j = i; j < i + 5 && j < data.length; j++) {
                             const item = data[j];
                             const lineIndex = item.line - 1;
                             html += `<div class="unknown-word-item" onclick="goToSubtitle(${lineIndex})">

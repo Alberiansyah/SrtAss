@@ -288,6 +288,45 @@
             }
         }
 
+        // Konversi tag i/b/u/s secara STATEFUL (semantik ASS: tag berlaku sampai
+        // akhir baris). Tag tidak tertutup seperti "{\i1}teks..." tetap dianggap
+        // italic sampai akhir, bukan dibuang.
+        function assStatefulTags(text) {
+            var openMap = { i: '<i>', b: '<b>', u: '<u>', s: '<s>' };
+            var closeMap = { i: '</i>', b: '</b>', u: '</u>', s: '</s>' };
+            var open = [];
+            var parts = String(text).split(/(\{\\[^}]*\})/);
+            var out = '';
+            for (var k = 0; k < parts.length; k++) {
+                var tok = parts[k];
+                if (!tok) continue;
+                if (/^\{\\[^}]*\}$/.test(tok)) {
+                    // Hanya tag \\i, \\b, \\u, \\s dengan nilai digit (hindari
+                    // \\fs, \\bord, \\shad, \\fsp, dst)
+                    var mm = tok.match(/\\([ibus])(\d*)(?![a-zA-Z0-9])/gi) || [];
+                    for (var j = 0; j < mm.length; j++) {
+                        var mv = mm[j].match(/^\\([ibus])(\d*)$/i);
+                        var t = mv[1].toLowerCase();
+                        var v = mv[2];
+                        var on = v !== '' && (v === '1' || parseInt(v, 10) > 1);
+                        var pos = open.indexOf(t);
+                        if (on && pos === -1) {
+                            out += openMap[t];
+                            open.push(t);
+                        } else if (!on && pos !== -1) {
+                            for (var e = open.length - 1; e >= pos; e--) out += closeMap[open[e]];
+                            open.splice(pos);
+                            for (var r = 0; r < open.length; r++) out += openMap[open[r]];
+                        }
+                    }
+                    continue;
+                }
+                out += tok;
+            }
+            for (var e2 = open.length - 1; e2 >= 0; e2--) out += closeMap[open[e2]];
+            return out;
+        }
+
         function assToHtml(text, enableStylePreview) {
             var result = text;
             
@@ -307,25 +346,8 @@
                 // Font name: {\fnArial}
                 result = result.replace(/\{\\fn([^}]+)\}/g, '<span style="font-family:\'$1\'">');
                 
-                // Bold: {\b1}
-                result = result.replace(/\{\\b(\d+)\}/g, function(m, v) {
-                    return v === '1' ? '<b>' : '</b>';
-                });
-                
-                // Italic
-                result = result.replace(/\{\\i(\d+)\}/g, function(m, v) {
-                    return v === '1' ? '<i>' : '</i>';
-                });
-                
-                // Underline
-                result = result.replace(/\{\\u(\d+)\}/g, function(m, v) {
-                    return v === '1' ? '<u>' : '</u>';
-                });
-                
-                // Strikethrough
-                result = result.replace(/\{\\s(\d+)\}/g, function(m, v) {
-                    return v === '1' ? '<s>' : '</s>';
-                });
+                // Bold/Italic/Underline/Strike ditangani assStatefulTags (stateful,
+                // tag tidak tertutup tetap berlaku sampai akhir baris)
                 
                 // Border/outline: {\bord2}
                 result = result.replace(/\{\\bord(\d+(?:\.\d+)?)\}/g, function(m, v) {
@@ -346,11 +368,8 @@
                 });
             }
             
-            // Bold (always convert for basic formatting)
-            result = result.replace(/\{\\b1\}([\s\S]*?)\{\\b0\}/g, '<b>$1</b>');
-            result = result.replace(/\{\\i1\}([\s\S]*?)\{\\i0\}/g, '<i>$1</i>');
-            result = result.replace(/\{\\u1\}([\s\S]*?)\{\\u0\}/g, '<u>$1</u>');
-            result = result.replace(/\{\\s1\}([\s\S]*?)\{\\s0\}/g, '<s>$1</s>');
+            // Bold/Italic/Underline/Strike: stateful, selalu aktif
+            result = assStatefulTags(result);
             
             // Remove any remaining ASS tags
             result = result.replace(/\{[^}]*\}/g, '');
@@ -365,6 +384,8 @@
                 }
             }
             
+            // Hard break ASS (\N, \n) dan hard space (\h) sebelum newline HTML
+            result = result.replace(/\\N/g, '<br>').replace(/\\n/g, '<br>').replace(/\\h/g, ' ');
             return result.replace(/\n/g, '<br>');
         }
         

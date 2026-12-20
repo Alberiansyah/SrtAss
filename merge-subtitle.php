@@ -36,6 +36,8 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['indices'])) {
 
             $_SESSION['subtitles'][$first]['end'] = $_SESSION['subtitles'][$last]['end'];
             $_SESSION['subtitles'][$first]['text'] = $keptText;
+            // Hasil merge adalah teks yang disusun user: final, jangan dinaturalisasi paksa.
+            $_SESSION['subtitles'][$first]['edited'] = true;
 
             $removed = 0;
             $toRemove = array_slice($indices, 1);

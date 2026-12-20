@@ -37,6 +37,8 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['file_index']) && isset
 
             $_SESSION['batch_files'][$fileIndex]['subtitles'][$first]['end'] = $_SESSION['batch_files'][$fileIndex]['subtitles'][$last]['end'];
             $_SESSION['batch_files'][$fileIndex]['subtitles'][$first]['text'] = $keptText;
+            // Hasil merge adalah teks yang disusun user: final, jangan dinaturalisasi paksa.
+            $_SESSION['batch_files'][$fileIndex]['subtitles'][$first]['edited'] = true;
 
             $removed = 0;
             $toRemove = array_slice($indices, 1);

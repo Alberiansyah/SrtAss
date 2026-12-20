@@ -12,6 +12,16 @@
         "bagi",
         "terhadap"
     ],
+    "ambiguous_prepositions": [
+        "buat"
+    ],
+    "blocked_prep_preceders": [
+        "tolong", "mohon", "harap", "mari", "ayo", "yuk", "coba",
+        "silakan", "silahkan", "jangan", "harus", "mau", "ingin",
+        "pengen", "pingin", "kepengen", "bisa", "dapat", "akan",
+        "sudah", "telah", "pernah", "sedang", "masih", "boleh",
+        "mencoba", "membuat", "bikin", "biarkan"
+    ],
     "pronoun_groups": {
         "1": [
             "saya",
